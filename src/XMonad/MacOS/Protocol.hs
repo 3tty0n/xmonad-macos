@@ -64,6 +64,10 @@ data Plan = Plan
   , planBorders :: [BorderWidth]
   -- The placed windows that are floating, in planFrames order.
   , planFloating :: [Window]
+  -- The floating windows that must stay in front of the tiling: system
+  -- dialogs and panels, plus what the config marks. A subset of planFloating
+  -- the helper may only keep above other applications by activating them.
+  , planOverlay :: [Window]
   , planAction :: Maybe Int, planFocusForMs :: Int
   , planWorkspace :: String, planLayout :: String, planCheckpoint :: Value
   -- The display the current screen sits on, so the helper can follow it.
@@ -77,6 +81,7 @@ instance ToJSON Plan where
     ["type" .= ("plan" :: String),"generation" .= planGeneration p,"epoch" .= planEpoch p
     ,"frames" .= planFrames p,"hide" .= planHide p,"focus" .= planFocus p
     ,"borders" .= planBorders p,"floating" .= planFloating p
+    ,"overlay" .= planOverlay p
     ,"action" .= planAction p,"focusForMs" .= planFocusForMs p
     ,"workspace" .= planWorkspace p,"layout" .= planLayout p,"checkpoint" .= planCheckpoint p
     ,"screen" .= planScreen p

@@ -59,6 +59,13 @@ to top. After focusing a tiled window the helper re-raises the floats of the
 same app, in that order. Older helpers ignore it; older engines omit it and
 nothing is raised.
 
+`overlay`, when present, is the subset of `floating` that must stay in front
+of the tiling: system dialogs and panels, plus what the config marks. The
+helper lifts a covered overlay above another application's windows by
+activating its owner — public APIs cannot reorder windows across
+applications — on the focused display, cooled down per window. Older helpers
+ignore it; older engines omit it and nothing is lifted.
+
 `status`, when present, is menu bar text a logHook rendered
 (`macMenuBarPP`); without it the helper builds its own workspace row.
 

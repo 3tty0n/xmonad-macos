@@ -46,6 +46,11 @@ data XConfig l = XConfig
   , layoutHook :: l Window
   , keys :: XConfig Layout -> M.Map (KeyMask, KeySym) (X ())
   , manageHook :: ManageHook
+  -- Matched windows are floated when they are admitted and kept in front of
+  -- the tiling, even when another application has the focus. System dialogs
+  -- and panels are classified without this; the field marks more, such as a
+  -- whole system application: alwaysOnTop = bundleId =? "com.apple.…"
+  , alwaysOnTop :: Query Bool
   , startupHook :: X ()
   , logHook :: X ()
   -- Run for a managed window whose title or application differs from the

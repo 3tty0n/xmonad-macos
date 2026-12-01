@@ -108,6 +108,7 @@ it. Floats of other apps can be covered by a tiled window.
 |---|---|
 | `logHook` | Run before every plan, i.e. after each state change |
 | `manageHook` | `composeAll`, `doFloat`, `doShift`, `doIgnore`; dialogs and accessory-app windows float |
+| `alwaysOnTop` | port-specific: matched windows float and stay in front of the tiling |
 | `className` / `bundleId` / `title` / `subrole` | App name / bundle / `AXTitle` / AX subrole |
 | `isDialog` | AX dialog and floating-panel subroles |
 | `isAccessory` | Window belongs to an `LSUIElement` app (no Dock icon) |

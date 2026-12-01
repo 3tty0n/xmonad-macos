@@ -22,6 +22,16 @@ nothing. Dialogs and windows of accessory (`LSUIElement`) apps float; sheets,
 popovers, hidden apps and user-minimized windows are left alone. Native
 full-screen suspends tiling.
 
+Those dialogs and panels are **overlays**: they stay in front of the tiling.
+One is classified from its AX subrole or accessory app, or marked by the
+config's `alwaysOnTop` query. A newly shown overlay is brought forward by a
+focus request. An overlay behind another application's windows cannot be
+reordered past them by AX raising alone — the frontmost app's windows sit
+above every other app's — so the helper activates its owner to lift it, only
+on the display the focused window is on, cooled down per window, and never
+against another overlay. Older engines omit the overlay list and nothing is
+lifted.
+
 Epoch rebuilds carry workspace stacks, layouts, current workspace and floats
 for surviving windows. Failed AX eligibility reads retain the last known state.
 A window absent from a snapshot keeps its membership for a bounded grace but is

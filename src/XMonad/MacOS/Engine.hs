@@ -20,7 +20,7 @@ import Data.Aeson
 import Data.List (find, nub)
 import Data.Maybe (fromMaybe, mapMaybe)
 import Control.Applicative ((<|>))
-import Control.Monad (forM_, when, unless, guard)
+import Control.Monad (forM, forM_, when, unless, guard)
 import System.IO
 import System.Environment (getArgs)
 import GHC.Generics (Generic)
@@ -245,10 +245,12 @@ admitNewWindows c observed = forM_ (M.elems observed) $ \wi -> do
         here = W.currentTag ws
         target = maybe here (W.tag . W.workspace) (screenFor wi ws)
     put s {windowset=W.view here . W.insertUp w . W.view target $ ws}
-    -- Dialogs float by default. The user's manageHook runs afterwards, so
-    -- doIgnore still removes them and doSink can put one in the tiling.
+    -- Dialogs float by default, and so does a window the config marks
+    -- alwaysOnTop. The user's manageHook runs afterwards, so doIgnore still
+    -- removes them and doSink can put one in the tiling.
     Endo hook <- runQuery
-      (manageHook c <> (isDialog --> doFloat) <> (isAccessory --> doFloat)) w
+      (manageHook c <> (isDialog --> doFloat) <> (isAccessory --> doFloat)
+       <> (alwaysOnTop c --> doFloat)) w
     modify $ \st ->
       let managed = hook (windowset st)
       in st { windowset = managed
@@ -256,10 +258,12 @@ admitNewWindows c observed = forM_ (M.elems observed) $ \wi -> do
                                else S.insert w (ignoredWindows st) }
     -- A window of an accessory app has no ordinary activation path: the app
     -- has no Dock icon and macOS may leave its panel behind the active app.
-    -- Ask the helper to activate and raise the newly shown float. A regular
-    -- dialog takes native focus on its own and needs no request.
+    -- A system dialog opened while another app is focused may stay behind in
+    -- the same way. Both are overlays, so ask the helper to activate and
+    -- raise the newly shown float. A dialog the system already brought to
+    -- the front loses nothing: the request keeps it there.
     ws <- gets windowset
-    when (accessoryApp wi && W.member w ws && M.member w (W.floating ws)) $
+    when (isOverlayWindow wi && W.member w ws && M.member w (W.floating ws)) $
       modify $ \st -> st
         { pendingFocus = Just (nextActionId st + 1, w)
         , nextActionId = nextActionId st + 1 }
@@ -342,12 +346,19 @@ makePlan = do
   let ws = windowset s
       shown = [w | Placement w _ <- placements]
       pending = M.keysSet (unconfirmed s)
+      floats = [w | w <- shown, M.member w (W.floating ws)]
+  -- Floating windows that must stay in front of the tiling: system dialogs
+  -- and panels by classification, plus whatever the config marks.
+  overlayList <- fmap concat $ forM floats $ \w -> do
+    marked <- runQuery (alwaysOnTop c) w
+    pure [w | marked || maybe False isOverlayWindow (M.lookup w (windowInfo s))]
   pure Plan
     { planGeneration = generation s
     , planEpoch = epoch s
     , planFrames = placements
     , planBorders = [BorderWidth w n | (w,n) <- M.toList (borderOverrides s)]
-    , planFloating = [w | w <- shown, M.member w (W.floating ws)]
+    , planFloating = floats
+    , planOverlay = overlayList
     , planHide = [w | w <- W.allWindows ws, w `notElem` shown
                  , S.notMember w pending]
     , planFocus = requestedFocus s shown

@@ -427,6 +427,29 @@ func floatsCovered(by wid: UInt64, floating: [UInt64], pids: [UInt64: Int32],
     })
   return floatsToRaise(after: wid, floating: floating, pids: pids).filter(covered.contains)
 }
+// Overlay windows that a managed window of another application covers in the
+// observed stack, in plan order. Windows of different applications cannot be
+// reordered past one another without activating one of them, so the scan can
+// only lift these by activating their owner. An overlay above another
+// overlay is left to the natural activation order, so two panels never fight
+// over the front, and an unmanaged surface above an overlay is left alone:
+// a popover or menu of the overlay's own app sits there by design.
+func overlaysCovered(overlay: [UInt64], stack: [StackEntry],
+                     pids: [UInt64: Int32]) -> [UInt64] {
+  let overlays = Set(overlay)
+  return overlay.filter { id in
+    guard let depth = stack.firstIndex(where: { $0.wid == id }),
+      let pid = pids[id]
+    else { return false }
+    let frame = stack[depth].frame
+    return stack[..<depth].contains { entry in
+      guard let other = entry.wid, !overlays.contains(other),
+        let otherPid = pids[other]
+      else { return false }
+      return otherPid != pid && entry.frame.intersectionArea(frame) > 0
+    }
+  }
+}
 func cgShowsOriginal(pid: Int32, original: Rect, windows: [(Int32, Rect)], displays: [DisplayInfo])
   -> Bool
 {
@@ -486,6 +509,10 @@ struct Plan: Decodable {
   // Placed floating windows, bottom to top. Absent from older engines, which
   // leaves floats where the system put them.
   var floating: [UInt64]?
+  // The floating windows that must stay in front of the tiling: system
+  // dialogs and panels, plus what the config marks. Absent from older
+  // engines, which leaves every float where the system put it.
+  var overlay: [UInt64]?
   // Menu bar text rendered by a logHook's PP; nil keeps workspaceRow.
   var status: String?
   var screen: Int?

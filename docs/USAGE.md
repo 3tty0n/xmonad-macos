@@ -59,6 +59,17 @@ managed while the app owns it: it floats, and a newly shown one is brought
 forward because such an app has no Dock icon or ordinary activation path. This
 covers Box Drive's integration panel, which is a fixed-size standard window.
 
+Dialogs and accessory panels are **overlays**: they stay in front of the
+tiling. An overlay another application covers is lifted by activating its
+owner — macOS cannot reorder windows across applications by raising alone —
+on the display you are working on, cooled down per window. Mark more windows
+with the `alwaysOnTop` query; a matched window floats at admission and stays
+in front the same way:
+
+```haskell
+, alwaysOnTop = bundleId =? "com.apple.systempreferences"
+```
+
 Borders: `borderWidth`, `focusedBorderColor`, `normalBorderColor` (0 turns
 them off). They are click-through overlays. `focusFollowsMouse` is on by
 default. `XMonad.Actions.UpdatePointer`'s `updatePointer` in the `logHook`

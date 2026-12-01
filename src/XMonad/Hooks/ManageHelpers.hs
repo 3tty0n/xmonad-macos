@@ -45,6 +45,4 @@ doSink = ask >>= doF . W.sink
 -- unmanaged, so this is the helper's popup set rather than a full X11
 -- _NET_WM_WINDOW_TYPE_DIALOG equivalent.
 isDialog :: Query Bool
-isDialog = (`elem` dialogSubroles) <$> subrole
-  where dialogSubroles =
-          ["AXDialog","AXSystemDialog","AXFloatingWindow","AXSystemFloatingWindow"]
+isDialog = (`elem` systemPopupSubroles) <$> subrole

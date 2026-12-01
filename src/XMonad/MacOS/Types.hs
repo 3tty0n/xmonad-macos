@@ -63,6 +63,19 @@ instance FromJSON WindowInfo where
     <*> o .:? "subrole" .!= "AXStandardWindow"
     <*> o .:? "accessory" .!= False
 
+-- AX subroles the helper manages as floating popups; mirrors the helper's
+-- isManagedPopupSubrole. Sheets and unknown subroles stay unmanaged.
+systemPopupSubroles :: [String]
+systemPopupSubroles =
+  ["AXDialog","AXSystemDialog","AXFloatingWindow","AXSystemFloatingWindow"]
+
+-- A window that must stay in front of the tiling: a system dialog or panel,
+-- or a window of an app without an ordinary activation path. Such a window
+-- may not be left behind the tiles of another application, and macOS can
+-- only lift it there by activating its owner.
+isOverlayWindow :: WindowInfo -> Bool
+isOverlayWindow w = subroleText w `elem` systemPopupSubroles || accessoryApp w
+
 -- Numerically compatible with the commonly used X modifier masks.
 shiftMask, lockMask, controlMask, mod1Mask, mod2Mask, mod3Mask, mod4Mask, mod5Mask :: KeyMask
 shiftMask=1

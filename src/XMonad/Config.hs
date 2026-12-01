@@ -23,6 +23,7 @@ defaultConfig = XConfig
   , layoutHook = Tall 1 (3/100) (1/2) ||| Mirror (Tall 1 (3/100) (1/2)) ||| Full
   , keys = defaultKeys
   , manageHook = mempty
+  , alwaysOnTop = pure False
   , startupHook = pure ()
   , logHook = pure ()
   , windowChangeHook = \_ _ _ -> pure ()

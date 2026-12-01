@@ -78,6 +78,28 @@ import Foundation
     check(
       floatsCovered(by: 7, floating: [5], pids: fpids, stack: fstack).isEmpty,
       "an unobserved window has no covered floats")
+    let ostack = [
+      StackEntry(wid: 3, frame: fr), StackEntry(wid: 4, frame: fr),
+      StackEntry(wid: 1, frame: far),
+    ]
+    check(
+      overlaysCovered(overlay: [4], stack: ostack, pids: fpids) == [4],
+      "an overlay another application covers is lifted")
+    check(
+      overlaysCovered(overlay: [4, 3], stack: ostack, pids: fpids).isEmpty,
+      "an overlay covered only by another overlay is left to the activation order")
+    check(
+      overlaysCovered(overlay: [4], stack: fstack, pids: fpids).isEmpty,
+      "a same-application occluder is not another app's cover")
+    let unmanaged = [
+      StackEntry(wid: nil, frame: fr), StackEntry(wid: 4, frame: fr),
+    ]
+    check(
+      overlaysCovered(overlay: [4], stack: unmanaged, pids: fpids).isEmpty,
+      "an unmanaged surface above an overlay is left alone")
+    check(
+      overlaysCovered(overlay: [9], stack: ostack, pids: fpids).isEmpty,
+      "an unobserved overlay has no cover")
     // An NS-port window sits a titlebar off its AX frame; another window of
     // the same app matches exactly further back and must keep its match.
     let emacs = Rect(x: 0, y: 0, width: 500, height: 500)
@@ -381,14 +403,17 @@ import Foundation
     guard case .plan(let none) = emsg else { fatalError("empty borders") }
     check(none.borders?.isEmpty == true, "an empty border list is not nil")
     check(none.floating == nil, "a plan without floating decodes as nil")
+    check(none.overlay == nil, "a plan without overlay decodes as nil")
     let fjson = """
       {"type":"plan","generation":1,"epoch":1,"frames":[],"hide":[],
-       "workspace":"1","layout":"Tall","checkpoint":null,"floating":[4,2]}
+       "workspace":"1","layout":"Tall","checkpoint":null,"floating":[4,2],
+       "overlay":[4]}
       """
     guard case .plan(let fplan) = try JSONDecoder().decode(
       EngineMessage.self, from: Data(fjson.utf8))
     else { fatalError("decode floating") }
     check(fplan.floating == [4, 2], "the floating list decodes in order")
+    check(fplan.overlay == [4], "the overlay list decodes in order")
     check(none.status == "[1] : Tall", "a logHook's PP status decodes")
     let mjson = """
       {"type":"movePointer","bounds":{"x":200,"y":200,"width":1,"height":1},

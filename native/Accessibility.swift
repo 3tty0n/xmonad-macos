@@ -336,6 +336,12 @@ final class AXStore {
   private var actionFrom: [Int: UInt64] = [:]
   private var pendingAck: (Int, UInt64?, Bool)?
   private var floatOrder: [UInt64] = []
+  // Floating windows the plan marks as overlays, in plan order, and the last
+  // time each was lifted above another application's windows.
+  private var overlayOrder: [UInt64] = []
+  private var overlayLiftAt: [UInt64: Date] = [:]
+  // How long a lifted overlay is left wherever the user puts it.
+  private let overlayLiftCooldown: TimeInterval = 2
   private var lastScanFocus: UInt64?
   init(journal: RecoveryJournal, relay: NotificationRelay) {
     self.journal = journal
@@ -843,7 +849,15 @@ final class AXStore {
     // The helper's own border panels sit at application levels too.
     let me = ProcessInfo.processInfo.processIdentifier
     let stack = observedStack(cg.filter { $0.0 != me }, windows: result)
-    if !fullScreen { raiseCoveredFloats(focused: focused, stack: stack) }
+    if !fullScreen {
+      raiseCoveredFloats(focused: focused, stack: stack)
+      // The user works on the display their focused window is on; overlays
+      // elsewhere are not worth a focus steal from another display.
+      let focusedDisplay = focused.flatMap { records[$0] }.map {
+        bestDisplay(for: $0.frame, in: displays)
+      }
+      liftCoveredOverlays(stack, on: focusedDisplay)
+    }
     metrics.appsDeferred = deferredPIDs.count
     metrics.appsCoolingDown = coolingPIDs.count
     metrics.durationMs = Int(Date().timeIntervalSince(scanStarted) * 1000)
@@ -1099,6 +1113,7 @@ final class AXStore {
     }
     try PlanSafety.validate(p, active: active)
     floatOrder = p.floating ?? []
+    overlayOrder = p.overlay ?? []
     // Restore and place destinations before hiding sources. Only deliberate
     // policy focus requests may activate an app; ordinary scans never do.
     let dragging = pointerDrag?.wid
@@ -1194,6 +1209,39 @@ final class AXStore {
     else { return }
     raiseFloats(
       floatsCovered(by: id, floating: floatOrder, pids: floatPids(), stack: stack), keeping: r)
+  }
+  // An overlay window behind another application's windows cannot be
+  // reordered past them by raising within its own app: the frontmost app's
+  // windows sit above every other app's. Lifting one therefore activates its
+  // owner, the same public path a newly shown accessory panel takes, and the
+  // focus lands on the panel. A lift happens only on the display the user's
+  // focused window is on, is cooled down per window, and never fights
+  // another overlay, so answering a lifted panel is not followed at once by
+  // another steal.
+  private func liftCoveredOverlays(_ stack: [StackEntry], on display: Int?) {
+    defer { overlayLiftAt = overlayLiftAt.filter { overlayOrder.contains($0.key) } }
+    guard !overlayOrder.isEmpty, pointerDrag == nil, let on = display else { return }
+    let covered = overlaysCovered(overlay: overlayOrder, stack: stack, pids: floatPids())
+    guard !covered.isEmpty, !transientOwnsFocus() else { return }
+    var lifted = 0
+    for id in covered {
+      guard let r = records[id], actionable.contains(id), r.token != nil,
+        r.lastMinimized != true, !r.wantsHidden,
+        on == bestDisplay(for: r.frame, in: displays),
+        Date().timeIntervalSince(overlayLiftAt[id] ?? .distantPast) >= overlayLiftCooldown
+      else { continue }
+      overlayLiftAt[id] = Date()
+      lifted += 1
+      if let app = NSRunningApplication(processIdentifier: r.descriptor.pid) {
+        app.activate(options: [.activateIgnoringOtherApps])
+      }
+      let app = AXUIElementCreateApplication(r.descriptor.pid)
+      AXUIElementSetAttributeValue(app, kAXFocusedWindowAttribute as CFString, r.element)
+      AXUIElementSetAttributeValue(r.element, kAXMainAttribute as CFString, kCFBooleanTrue)
+      AXUIElementPerformAction(r.element, kAXRaiseAction as CFString)
+      logMessage("Overlay \(id) lifted above another application's windows")
+      if lifted == 2 { break }
+    }
   }
   func takeAck() -> (action: Int, focused: UInt64?, expired: Bool)? {
     defer { pendingAck = nil }

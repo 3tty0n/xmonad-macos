@@ -73,6 +73,7 @@ import qualified Data.Set as S
 import Data.List (isInfixOf,isPrefixOf,nub,sort,(\\))
 import Data.Maybe (fromMaybe,listToMaybe,isJust)
 import Data.Aeson
+import qualified Data.ByteString.Lazy.Char8 as BL
 import qualified XMonad.Util.ExtensibleState as XS
 import XMonad.Hooks.WorkspaceHistory
 import qualified Data.Aeson.KeyMap as KM
@@ -478,6 +479,18 @@ main = do
      && W.peek (windowset accessoryState)==Just 5
      && fmap snd (pendingFocus accessoryState)==Just 5
      && isJust (planAction accessoryPlan) && planFocus accessoryPlan==Just 5)
+  check "an accessory panel is classified for overlay" (planOverlay accessoryPlan==[5])
+  -- A window the config marks alwaysOnTop is floated at admission and listed
+  -- as an overlay. Sinking it afterwards takes it out again.
+  let topCfg=cfg {alwaysOnTop=title =? "9"}
+      topSnap=snapshot {snapWindows=[wi 1 10,wi 9 10],snapFocused=Just 1}
+  (topPlan,topSt) <- runX (XConf topCfg) initial (reconcile topSnap >> makePlan)
+  check "alwaysOnTop floats and overlays the marked window"
+    (M.member 9 (W.floating $ windowset topSt) && planOverlay topPlan==[9])
+  check "an unmarked standard window is never an overlay"
+    (M.notMember 1 (W.floating $ windowset topSt))
+  (sunkPlan,_) <- runX (XConf topCfg) topSt (windows (W.sink 9) >> makePlan)
+  check "a sunk window stops being an overlay" (planOverlay sunkPlan==[])
   (_,acked) <- runX conf retried (reconcile $ oldFocus {snapFocused=desired,snapGeneration=3})
   check "focus acknowledgement clears request" (not $ focusRequested acked)
   (_,expired) <- runX conf pending (handleEvent M.empty (AckEvent aid previous True))
@@ -580,11 +593,14 @@ main = do
   check "dialog keeps observed geometry"
     (lookup 4 [(w,r) | Placement w r <- planFrames dialogPlan] == Just (Rectangle 120 80 320 180))
   check "dialog can hold focus" (W.peek (windowset dialogSt)==Just 4)
+  check "dialog is classified for overlay" (planOverlay dialogPlan==[4])
   check "standard window stays tiled" (M.notMember 1 (W.floating $ windowset dialogSt))
   (_,ignoredDialog) <- runX (XConf (cfg {manageHook=isDialog --> doIgnore})) initial (reconcile dialogSnap)
   check "doIgnore still wins for dialogs"
     (not (W.member 4 (windowset ignoredDialog)) && S.member 4 (ignoredWindows ignoredDialog)
      && W.member 1 (windowset ignoredDialog))
+  check "plan JSON carries the overlay list"
+    (isInfixOf "\"overlay\":[4]" (BL.unpack (encode dialogPlan)))
   check "JSON window subrole parse" (case eitherDecode
     "{\"type\":\"snapshot\",\"generation\":1,\"epoch\":1,\"screens\":[],\"windows\":[{\"wid\":1,\"pid\":1,\"app\":\"A\",\"bundle\":\"b\",\"titleText\":\"t\",\"onDisplay\":0,\"frame\":{\"x\":0,\"y\":0,\"width\":10,\"height\":10},\"minimized\":false,\"ownedHidden\":false,\"subrole\":\"AXDialog\"}],\"focused\":null}" :: Either String InputEvent of
       Right (SnapshotEvent s) -> fmap subroleText (listToMaybe (snapWindows s))==Just "AXDialog"

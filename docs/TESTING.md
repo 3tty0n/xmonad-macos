@@ -41,8 +41,12 @@ hotplug or mixed Retina.
 - Earlier desktop run: macOS 26.6.2, arm64, GHC 9.12.3, cabal 3.18.1.0,
   Swift 6.2. Handshake, tiling, `M-0`, Finder hide/restore, recompile/restart
   and quit were confirmed.
-- Latest local checks: `make check` and `make build` passed; 436 Swift checks,
+- Latest local checks: `make check` and `make build` passed; 445 Swift checks,
   571 static checks, Haskell tests and NDJSON integration.
+- 2026-12-01: overlay/always-in-front policy (system dialogs, accessory
+  panels, `alwaysOnTop` config) built and installed; `xmonadctl self-test`
+  and recompile confirmed. Desktop verification of covered-overlay lifting
+  (dialog covered by another app's window) has not been recorded yet.
 - 2026-11-02 desktop run (macOS 26.6.2, arm64, GHC 9.12.3, cabal 3.18.1.0,
   Swift 6.2): `xmonad self-test`, `make ax-test`, `xmonad --recompile`,
   `xmonadctl recompile`, `xmonad autostart on/off/status` and
