@@ -10,6 +10,14 @@ struct BorderSpec {
   var width: Int
 }
 
+// A click-through overlay the helper owns. AppKit's accessibility hit-test
+// resolves into it in-process whenever a background AX query lands on its
+// frame, and the entry point that answers is main-thread-only, so it is cut
+// out of the AX tree entirely: borders are decoration, not UI.
+final class BorderPanel: NSPanel {
+  override func accessibilityHitTest(_ point: NSPoint) -> Any? { nil }
+}
+
 // A window belonging to another application cannot be given a border, so the
 // helper traces them with click-through overlays of its own.
 final class BorderOverlay {
@@ -111,7 +119,7 @@ final class BorderOverlay {
     spare.append(p)
   }
   private func make() -> NSPanel {
-    let p = NSPanel(
+    let p = BorderPanel(
       contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
       backing: .buffered, defer: false)
     p.isOpaque = false

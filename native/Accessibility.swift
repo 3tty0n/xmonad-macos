@@ -18,6 +18,14 @@ func axElement(_ e: AXUIElement, _ name: String) -> AXUIElement? {
   return unsafeBitCast(raw, to: AXUIElement.self)
 }
 func axBoolean(_ e: AXUIElement, _ name: String) -> Bool? { axCopy(e, name) as? Bool }
+// The public owner of an element. A query on our own application would
+// resolve in-process, and AppKit's accessibility entry point that answers it
+// is only safe on the main thread.
+func axPid(of e: AXUIElement) -> pid_t? {
+  var pid: pid_t = 0
+  guard AXUIElementGetPid(e, &pid) == .success else { return nil }
+  return pid
+}
 // Unsupported is normal for some dialogs; transport failure is never false.
 func axMinimizedRead(_ e: AXUIElement) -> Bool? {
   var raw: CFTypeRef?
@@ -137,6 +145,7 @@ func axSameWindow(_ a: AXUIElement, _ b: AXUIElement) -> Bool {
 func focusedAXWindow() -> AXUIElement? {
   let system = AXUIElementCreateSystemWide()
   if let app = axElement(system, kAXFocusedApplicationAttribute),
+    axPid(of: app) != getpid(),
     let window = axElement(app, kAXFocusedWindowAttribute)
   {
     return axWindowRoot(window)
@@ -875,6 +884,17 @@ final class AXStore {
       metrics: metrics)
   }
   private func windowAt(_ point: CGPoint) -> AXRecord? {
+    // Managed windows live inside a display's usable area. A point on the
+    // menu bar, the Dock or a display margin resolves into our own status
+    // bar and panel windows in-process, and AppKit's accessibility entry
+    // point is only safe on the main thread: a background hit-test there
+    // corrupted AX caches until clicking the menu bar crashed the helper.
+    // Skipped points behave as before: nil, like a transient surface.
+    guard displays.contains(where: { d in
+      let r = d.usable
+      return point.x >= CGFloat(r.x) && point.x < CGFloat(r.x + r.width)
+        && point.y >= CGFloat(r.y) && point.y < CGFloat(r.y + r.height)
+    }) else { return nil }
     let system = AXUIElementCreateSystemWide()
     var hit: AXUIElement?
     guard
@@ -969,7 +989,13 @@ final class AXStore {
   // Menus may leave AXFocusedWindow pointing at their owner. Inspect the
   // focused UI element as well before retrying a window-focus request.
   private func transientOwnsFocus() -> Bool {
-    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
+    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+      return false
+    }
+    // Our own process is frontmost only while the user is in our menu, which
+    // is user takeover. AX on our own application would resolve in-process
+    // off the main thread.
+    guard pid != ProcessInfo.processInfo.processIdentifier else { return true }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.15)
     if let element = axElement(app, kAXFocusedUIElementAttribute) {

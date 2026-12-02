@@ -47,6 +47,14 @@ hotplug or mixed Retina.
   panels, `alwaysOnTop` config) built and installed; `xmonadctl self-test`
   and recompile confirmed. Desktop verification of covered-overlay lifting
   (dialog covered by another app's window) has not been recorded yet.
+- 2026-12-02: helper crashed on menu-bar clicks (in-process AppKit
+  accessibility entry point answered off the main thread, twice:
+  EXC_BAD_ACCESS on the ax queue and EXC_BREAKPOINT in the status item
+  popup). Fixed by skipping the system-wide hit-test outside usable display
+  areas, cutting the border panels and our own application out of AX
+  resolution, and treating our own frontmost process as user takeover.
+  Rebuilt, installed and relaunched; self-test clean. Menu-bar clicking by
+  hand has not been re-verified yet.
 - 2026-11-02 desktop run (macOS 26.6.2, arm64, GHC 9.12.3, cabal 3.18.1.0,
   Swift 6.2): `xmonad self-test`, `make ax-test`, `xmonad --recompile`,
   `xmonadctl recompile`, `xmonad autostart on/off/status` and
