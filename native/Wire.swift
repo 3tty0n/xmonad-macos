@@ -475,6 +475,10 @@ func processStartTime(_ pid: Int32) -> Double {
   let started = info.kp_proc.p_starttime
   return Double(started.tv_sec) + Double(started.tv_usec) / 1_000_000
 }
+func processWasReplaced(recorded: Double, observed: Double?) -> Bool {
+  guard let observed, recorded > 0, observed > 0 else { return false }
+  return abs(recorded - observed) >= 0.01
+}
 struct Snapshot: Encodable {
   let type = "snapshot"
   var generation: Int, epoch: Int, screens: [DisplayInfo], windows: [WindowInfo]

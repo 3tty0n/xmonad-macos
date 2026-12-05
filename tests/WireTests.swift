@@ -721,6 +721,10 @@ import Foundation
     check(!tracesFocusBorder(mini, displays: screen), "minimized window is not traced")
     // Finder has no NSRunningApplication launch date, and a hide without a
     // process instance is refused. Every live process has a start time.
+    check(processWasReplaced(recorded: 100, observed: 101), "PID reused by another launch")
+    check(!processWasReplaced(recorded: 100, observed: 100.005), "same launch within tolerance")
+    check(!processWasReplaced(recorded: 100, observed: nil), "missing PID is inconclusive")
+    check(!processWasReplaced(recorded: 100, observed: 0), "unreadable launch is inconclusive")
     let started = processStartTime(getpid())
     check(started > 0 && started <= Date().timeIntervalSince1970, "process start time is readable")
     check(processStartTime(getpid()) == started, "process start time is stable")

@@ -316,7 +316,7 @@ final class AXStore {
   let journal: RecoveryJournal
   let relay: NotificationRelay
   private var records: [UInt64: AXRecord] = [:]
-  private var observers: [pid_t: AXObserver] = [:]
+  private var observers: [pid_t: (launch: Double, observer: AXObserver)] = [:]
   private var nextID: UInt64 = 1
   private var active: Set<UInt64> = []
   // Policy retention is not permission to mutate a window on an uncertain Space.
@@ -375,13 +375,17 @@ final class AXStore {
     ] {
       AXObserverAddNotification(observer, root, name as CFString, context)
     }
-    observers[app.pid] = observer
+    observers[app.pid] = (app.launch, observer)
+    for r in records.values where r.descriptor.pid == app.pid
+      && abs(r.descriptor.launch - app.launch) < 0.01 {
+      observeWindow(r)
+    }
     DispatchQueue.main.async {
       CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
     }
   }
   private func observeWindow(_ r: AXRecord) {
-    guard let observer = observers[r.descriptor.pid] else { return }
+    guard let observer = observers[r.descriptor.pid]?.observer else { return }
     let context = Unmanaged.passUnretained(relay).toOpaque()
     for name in [
       kAXUIElementDestroyedNotification, kAXMovedNotification, kAXResizedNotification,
@@ -480,6 +484,7 @@ final class AXStore {
     }
     self.displays = displays
     let livePIDs = Set(apps.map(\.pid))
+    let launches = Dictionary(apps.map { ($0.pid, $0.launch) }, uniquingKeysWith: { _, last in last })
     // Drop state for processes that are no longer listed, but keep a failed
     // app's breaker across a transient NSWorkspace omission.
     scanBackoff = scanBackoff.filter { livePIDs.contains($0.key) }
@@ -499,15 +504,18 @@ final class AXStore {
         continue
       }
       r.appAbsent += 1
-      if r.appAbsent >= 2, processIsGone(r.descriptor.pid) {
+      let replaced = processWasReplaced(recorded: r.descriptor.launch,
+                                        observed: launches[r.descriptor.pid])
+      if replaced || (r.appAbsent >= 2 && processIsGone(r.descriptor.pid)) {
         releaseOwnership(r)
         records.removeValue(forKey: id)
       }
     }
-    for pid in Array(observers.keys) where !livePIDs.contains(pid) {
+    for (pid, registration) in observers {
+      if let launch = launches[pid], abs(launch - registration.launch) < 0.01 { continue }
       if let ob = observers.removeValue(forKey: pid) {
         DispatchQueue.main.async {
-          CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(ob), .commonModes)
+          CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(ob.observer), .commonModes)
         }
       }
     }

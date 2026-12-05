@@ -114,6 +114,10 @@ final class BorderOverlay {
     return p
   }
   private func retire(_ p: NSPanel) {
+    guard spare.count < 4 else {
+      p.close()
+      return
+    }
     p.alphaValue = 0
     p.setFrame(.zero, display: false)
     spare.append(p)

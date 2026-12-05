@@ -162,12 +162,20 @@ func encodeSelfTest(_ report: AXSelfTestReport) throws -> Data {
   encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
   return try encoder.encode(report)
 }
+private func readChunks(from handle: FileHandle, process: (Data) throws -> Void) rethrows {
+  while try autoreleasepool(invoking: {
+    let chunk = handle.availableData
+    guard !chunk.isEmpty else { return false }
+    try process(chunk)
+    return true
+  }) {}
+}
 // Children write through the helper, so their output follows bridge.log
 // across a rotation instead of staying on the file it was renamed to.
 func forwardToLog(_ pipe: Pipe) {
   let handle = pipe.fileHandleForReading
   Thread.detachNewThread {
-    while case let chunk = handle.availableData, !chunk.isEmpty {
+    readChunks(from: handle) { chunk in
       FileHandle.standardError.write(chunk)
     }
     try? handle.close()
@@ -176,6 +184,7 @@ func forwardToLog(_ pipe: Pipe) {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
   private let axQueue = DispatchQueue(label: "org.xmonad.XMonadMac.ax", qos: .userInitiated)
+  private let writeSlots = DispatchSemaphore(value: 32)
   private let writer = DispatchQueue(label: "org.xmonad.XMonadMac.engine-input")
   private let keyboard = KeyboardTap()
   private let pointer = PointerTap()
@@ -589,7 +598,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       do {
         // availableData, not read(upToCount:), which blocks until the
         // full count arrives and would stall on every short line.
-        while case let chunk = handle.availableData, !chunk.isEmpty {
+        try readChunks(from: handle) { chunk in
           buffer.append(chunk)
           guard buffer.count <= 2_097_152 else {
             throw WireError.invalid("Engine output buffer too large")
@@ -599,7 +608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             buffer.removeSubrange(buffer.startIndex...nl)
             if line.isEmpty { continue }
             let message = try JSONDecoder().decode(EngineMessage.self, from: line)
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.sync { [weak self] in
               guard let self = self, self.runToken == token else { return }
               self.receive(message)
             }
@@ -642,10 +651,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
   private func sendData(_ bytes: Data) throws {
     guard running, let handle = input else { return }
+    guard bytes.count <= 1_048_576 else {
+      throw WireError.invalid("Engine input exceeds the protocol limit")
+    }
+    guard writeSlots.wait(timeout: .now()) == .success else {
+      throw WireError.invalid("Engine input queue is full")
+    }
     var line = bytes
     line.append(10)
     let token = runToken
-    writer.async { [weak self] in
+    writer.async { [weak self, writeSlots] in
+      defer { writeSlots.signal() }
       do { try handle.write(contentsOf: line) } catch {
         DispatchQueue.main.async {
           guard let self = self, self.runToken == token else { return }
