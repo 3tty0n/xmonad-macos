@@ -138,9 +138,10 @@ and floating panels are floated automatically.
 `M-1`…`M-0` switch XMonadMac workspaces. Switching a Desktop in Mission
 Control is a different, native Space and is not how this port hides windows.
 
-Windows on other virtual workspaces are parked off-screen. An app that
-refuses that (Finder) is minimized instead. `xmonad recover` puts every
-WM-hidden window back.
+Windows on other virtual workspaces are parked off-screen and then
+minimized, so they stay out of Mission Control; while hidden they show in
+the Dock like any minimized window. An app that refuses that (Finder) is
+minimized only. `xmonad recover` puts every WM-hidden window back.
 
 ## Commands
 

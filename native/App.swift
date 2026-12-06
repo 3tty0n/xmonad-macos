@@ -182,6 +182,13 @@ func forwardToLog(_ pipe: Pipe) {
   }
 }
 
+// A mod-drag that has not moved yet: the window it would float and the
+// press point, so the float fires only after real motion.
+struct PendingFloat {
+  var wid: UInt64
+  var start: CGPoint
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
   private let axQueue = DispatchQueue(label: "org.xmonad.XMonadMac.ax", qos: .userInitiated)
   private let writeSlots = DispatchSemaphore(value: 32)
@@ -216,6 +223,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var pointerUpdateInFlight = false
   private var pointerPendingPoint: CGPoint?
   private var pointerPendingEnd: CGPoint?
+  // A mod-drag floats its window only once the pointer has actually moved;
+  // until then this holds who would be floated and where the press began.
+  private var pendingFloat: PendingFloat?
   private var sequence = 0, currentEpoch = 0, latestSent = -1
   // Set only for an explicit focus request. Ordinary plans must not move the
   // overlay, or a later scan of the outgoing window puts it on the old one.
@@ -331,7 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let self = self, self.sleepPaused else { return }
         self.sleepPaused = false
         logMessage("Resuming after wake")
-        self.resume()
+        _ = self.resume()
       })
     // Display sleep, unlike system sleep, keeps everything running.
     for name in [
@@ -501,8 +511,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     keyboard.setLogKeys(logDiagnostics)
     pointer.setEnabled(enabled && pointerReady)
   }
-  private func resume() {
-    guard !running, !recovering, !quitting else { return }
+  // False when the helper stays paused; every reason is logged so a helper
+  // that relaunches into a paused state can be diagnosed from bridge.log.
+  @discardableResult
+  private func resume() -> Bool {
+    guard !running, !recovering, !quitting else { return false }
     guard
       AXIsProcessTrustedWithOptions(
         [
@@ -510,12 +523,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ] as CFDictionary)
     else {
       setStatus("Grant Accessibility access to XMonadMac, then quit and relaunch")
-      return
+      logMessage("Resume stopped: Accessibility permission not granted")
+      return false
     }
     if dryRun && !recoveryDone {
       guard store.journal.entries.isEmpty else {
         setStatus("Pending recovery journal; run --recover before dry-run")
-        return
+        logMessage("Resume stopped: dry-run journal has \(store.journal.entries.count) entries")
+        return false
       }
       recoveryDone = true
     }
@@ -523,7 +538,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       // Starting mutations with an unreadable journal could hide a window
       // without a durable way to restore it. Stay paused and report.
       setStatus("Recovery journal needs attention: \(journal); run xmonad recover --report")
-      return
+      logMessage("Resume stopped: unreadable recovery journal")
+      return false
     }
     if !recoveryDone {
       recovering = true
@@ -537,14 +553,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           self.recovering = false
           if remaining > 0 {
             self.setStatus("\(remaining) unresolved recovery entries; see log and recovery.json")
+            logMessage("Resume stopped: \(remaining) unresolved recovery entries")
             return
           }
           self.recoveryDone = true
-          self.resume()
+          _ = self.resume()
         }
       }
-      return
+      return false
     }
+    logMessage("Resuming; launching the engine")
     running = true
     fullScreen = false
     configured = false
@@ -555,6 +573,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     launchEngine()
     updateKeyState()
+    return true
   }
   private func launchEngine() {
     guard running else { return }
@@ -775,6 +794,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private func resetPointerCoalescer() {
     pointerPendingPoint = nil
     pointerPendingEnd = nil
+    pendingFloat = nil
   }
   private func drainPointerUpdate() {
     guard !pointerUpdateInFlight, let point = pointerPendingPoint else {
@@ -987,17 +1007,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.resetPointerCoalescer()
             return
           }
-          self.sendObject(["type": "mouseFloat", "wid": wid])
+          // xmonad floats a window when the drag actually moves it, not on
+          // the press. A mod-click that never moves only focuses the window;
+          // floating it at once would leave a full-screen float behind on a
+          // window that filled the screen, and that float survives restarts
+          // in the checkpoint, so the tiling looks stuck after a restart.
+          self.pendingFloat = PendingFloat(wid: wid, start: point)
           self.scheduleScan()
         }
       }
     case .drag:
       guard pointerPendingEnd == nil else { return }
+      if let pending = pendingFloat,
+        abs(point.x - pending.start.x) > 4 || abs(point.y - pending.start.y) > 4
+      {
+        pendingFloat = nil
+        sendObject(["type": "mouseFloat", "wid": pending.wid])
+      }
       pointerPendingPoint = point
       drainPointerUpdate()
     case .end:
       pointerPendingPoint = nil
       pointerPendingEnd = point
+      pendingFloat = nil  // A press without motion leaves the tiling alone.
       if !pointerUpdateInFlight { finishPointerDrag(point) }
     }
   }
@@ -1231,6 +1263,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ok {
           if wasRunning && self.running {
             self.reloadEngine()
+          } else if !wasRunning && !self.running && !self.dryRun && self.resume() {
+            // Upstream's recompile implies a restart: a recompile clicked
+            // while the helper is paused (after an update, for instance)
+            // brings the session back instead of waiting for another click.
           } else {
             self.setStatus("Compiled xmonad.hs; Resume to use it")
           }

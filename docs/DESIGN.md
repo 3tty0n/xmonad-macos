@@ -17,10 +17,16 @@ Admission uses AX roles/capabilities and conservative public PID/frame matching.
 Chrome's missing CG metadata and Emacs's AX roles have explicit handling.
 
 Workspaces are **xmonad tags, not macOS Spaces**. Hidden windows are parked
-off-screen; apps that refuse parking (Finder) are minimized. `Full` hides
+off-screen and then minimized, so the window server stops painting their
+parked corner into the current Space and Mission Control does not render
+them; apps that refuse that (Finder) are only minimized. `Full` hides
 nothing. Dialogs and windows of accessory (`LSUIElement`) apps float; sheets,
 popovers, hidden apps and user-minimized windows are left alone. Native
 full-screen suspends tiling.
+
+A mod-drag floats a window the way upstream does, on motion: a mod-click
+that never moves only focuses, so a full-screen window is not left behind
+as a full-screen float that a checkpoint would restore forever.
 
 Those dialogs and panels are **overlays**: they stay in front of the tiling.
 One is classified from its AX subrole or accessory app, or marked by the

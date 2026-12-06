@@ -1056,10 +1056,18 @@ final class AXStore {
     // so compare visibility rather than coordinates or we rewrite it on
     // every scan. Finder never parks; a corner sliver of any other app is
     // a successful hide. Do not require an AX frame to minimize Finder.
+    // A parked window is minimized too: the window server still paints a
+    // parked window's corner sliver into the current native Space, and
+    // Mission Control would show it there at a shrunken size.
     if !minimizeOnly {
       guard let actual = axFrame(r.element) else { return }
       if r.token != nil, !onAnyDisplay(actual), !cgStuckAtOrigin {
         r.wantsHidden = true
+        let error = AXUIElementSetAttributeValue(
+          r.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        if error != .success {
+          logMessage("Window \(r.wid) is parked but refuses to be minimized")
+        }
         return
       }
     }
@@ -1090,7 +1098,8 @@ final class AXStore {
         }
       }
       if let observed = axFrame(r.element) { r.frame = observed }
-      guard onAnyDisplay(r.frame) || cgStuckAtOrigin else { return }
+      // A successful park no longer ends the hide: the window is minimized
+      // as well, so no Space preview or Mission Control renders it.
     }
     let error = AXUIElementSetAttributeValue(
       r.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
