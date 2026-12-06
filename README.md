@@ -160,8 +160,8 @@ WM-hidden window back.
 | `xmonad relaunch` / `--version` | Restart the app / print the version |
 | `xmonad autostart on` | Start at login |
 
-The menu bar shows `1 [9] · Tall`. `xmonad status` publishes the same as
-JSON, for external bars.
+Hover over the XMonadMac menu bar icon to see status such as `1 [9] · Tall`.
+`xmonad status` publishes the same status in JSON for external bars.
 
 ## Accessibility grant
 

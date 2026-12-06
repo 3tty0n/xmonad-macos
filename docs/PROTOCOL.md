@@ -66,8 +66,8 @@ activating its owner — public APIs cannot reorder windows across
 applications — on the focused display, cooled down per window. Older helpers
 ignore it; older engines omit it and nothing is lifted.
 
-`status`, when present, is menu bar text a logHook rendered
-(`macMenuBarPP`); without it the helper builds its own workspace row.
+`status`, when present, is the text a logHook rendered for the menu bar
+icon's tooltip (`macMenuBarPP`); otherwise the helper builds a workspace row.
 
 `checkpoint` is stored by the helper and returned in `restore`.
 `savedExtensions` contains persistent (type, `show`) pairs; absent means no

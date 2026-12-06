@@ -57,7 +57,7 @@ the same names.
 | `Actions.WithAll` / `SinkAll` / `RotSlaves` | |
 | `Actions.SwapWorkspaces` / `DwmPromote` / `Promote` | |
 | `Actions.PhysicalScreens` / `OnScreen` / `FocusNth` | |
-| `Actions.WorkspaceNames` | Names, `workspaceNamesPP`, `swapTo` / `swapWithCurrent`; show them in the menu bar via `macMenuBarPP (workspaceNamesPP def)`. No `renameWorkspace` (Prompt) or `workspaceNamesEwmh` (EWMH) |
+| `Actions.WorkspaceNames` | Names, `workspaceNamesPP`, `swapTo` / `swapWithCurrent`; show names in the menu bar icon's tooltip via `macMenuBarPP (workspaceNamesPP def)`. No `renameWorkspace` (Prompt) or `workspaceNamesEwmh` (EWMH) |
 | `Actions.CopyWindow` | No `copiesPP` |
 | `Actions.FindEmptyWorkspace` / `FloatKeys` | |
 | `Actions.SpawnOn` | `spawnOn`, `spawnHere`, `spawnAndDo`, `manageSpawn`, `manageSpawnWithGC`; no Prompt helpers. Matches the window pid against the spawned shell and its descendants (read with `ps`), so apps started through `open` or already running never match; add `manageSpawn` to `manageHook` |

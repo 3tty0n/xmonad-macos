@@ -421,8 +421,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       icon.size = NSSize(width: 26, height: 16)
       icon.isTemplate = true  // Follows the menu bar's light and dark styling.
       statusItem.button?.image = icon
-      statusItem.button?.imagePosition = .imageLeading
+      statusItem.button?.imagePosition = .imageOnly
     }
+    statusItem.button?.setAccessibilityLabel("XMonadMac")
     func item(_ title: String, _ selector: Selector) -> NSMenuItem {
       let i = NSMenuItem(title: title, action: selector, keyEquivalent: "")
       i.target = self
@@ -466,7 +467,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     setStatus("Paused")
   }
   private func setStatus(_ text: String) {
-    statusItem?.button?.title = running ? " \(text)" : " paused"
     statusItem?.button?.toolTip = text
     pauseItem?.title = running ? "Pause" : "Resume"
     let state: [String: Any] = [
