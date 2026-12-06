@@ -2,6 +2,21 @@
 
 Written when a version tag is cut; between tags, see the git log.
 
+## 1.2.5 - 2026-12-06
+
+- A mod-drag floats a window the way upstream does, on motion. A mod-click
+  that never moves only focuses, so a window that filled the screen is no
+  longer left behind as a full-screen float; such a float survives restarts
+  in the checkpoint and made every layout look inert after a restart.
+- Windows parked for another workspace are minimized as well, so Mission
+  Control stops rendering their parked corner at a shrunken size. Apps that
+  refuse that (Finder) keep the minimize-only path.
+- A recompile that finishes while the helper is paused brings the session
+  back, as upstream's recompile-then-restart does, and every reason a
+  resume stopped is logged to bridge.log.
+- The menu bar icon no longer carries the status text next to it; the icon
+  has an accessibility label and the tooltip keeps the text.
+
 ## 1.2.4 - 2026-11-16
 
 - A border is drawn only for a window the window server shows. A record kept
