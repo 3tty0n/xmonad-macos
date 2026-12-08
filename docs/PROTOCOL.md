@@ -15,6 +15,10 @@ Engine first:
 to a physical key. Mask 0 is rejected. `borderWidth` 0 turns overlays off.
 `nativeSpaces` (default false) asks for the opt-in read-only Mission Control
 Spaces integration. An older helper ignores it and keeps virtual workspaces.
+`tilingOnly` (default false) is the public-API tiling-only mode: the helper
+must never park or minimize for a plan and restores any owned hides left by a
+previous virtual-workspace session. `parkOnly` (default false) asks it to park
+hidden windows without setting `AXMinimized`; see [SPACES.md](SPACES.md).
 
 ## Helper → engine
 
@@ -59,7 +63,8 @@ An ordinary key event clears any pending grab.
 
 `frames` / `hide` are disjoint. `focus` + `action` only for explicit
 intent. `epoch` bumps on a native Space switch; both `generation` and
-`epoch` must match or the plan is dropped.
+`epoch` must match or the plan is dropped. In `tilingOnly` mode a plan's
+`hide` is ignored: that mode has no WM-owned hiding.
 
 `borders` overrides widths for this plan only; 0 disables a border, omitted
 windows use the handshake default. Entries for unplaced windows are ignored,

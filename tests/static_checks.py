@@ -132,6 +132,10 @@ check('ax-test' in (root/'Makefile').read_text(),
       'The desktop harness needs a make target')
 check('resizeFloor' in ax and 'AXMinSize' in ax,'Resize floor must read AX minimum size')
 check('takeAck' in ax and 'actionFirstSeen' in ax,'Native action acknowledgement missing')
+check('tilingOnly' in engine and 'checkModes' in engine,'Public tiling-only mode missing')
+check('parkOnly' in ax and 'parkOnly' in app,'Park-only hide mode is not threaded through')
+check('tilingOnly' in wire and 'parkOnly' in wire,
+      'The configure handshake does not carry the public modes')
 check('session.json' in app or 'Paths.session' in app,'Helper-restart session persistence missing')
 check('additionalMouseBindings' in (root/'src/XMonad/Util/EZConfig.hs').read_text(),
       'additionalMouseBindings missing')

@@ -33,6 +33,8 @@ defaultConfig = XConfig
   , focusFollowsMouse = True
   , mouseBindings = defaultMouse
   , nativeSpaces = False
+  , tilingOnly = False
+  , parkOnlyHides = False
   }
 
 defaultMouse :: XConfig Layout -> M.Map (KeyMask, Button) MouseAction

@@ -496,6 +496,7 @@ final class AXStore {
   private var scanBackoff: [pid_t: AppScanBackoff] = [:]
   private var lastScannedAt: [pid_t: Date] = [:]
   private var lastScanMetricsLog = Date.distantPast
+  private var lastTilingHideLog = Date.distantPast
   // Lazy: the private read-only symbols are not even resolved unless the
   // engine asked for the opt-in native-Spaces mode.
   private lazy var nativeSpaceReader = NativeSpaceReader.shared
@@ -633,7 +634,8 @@ final class AXStore {
     return matches.count == 1 ? matches.first : nil
   }
   func scan(apps: [AppDescriptor], displays: [DisplayInfo], generation: Int, epoch: Int,
-            nativeSpaces: Bool = false) -> ScanResult
+            nativeSpaces: Bool = false, tilingOnly: Bool = false,
+            parkOnly: Bool = false) -> ScanResult
   {
     let scanStarted = Date()
     var metrics = ScanMetrics()
@@ -1203,7 +1205,8 @@ final class AXStore {
         hiddenGrace: r.hiddenGrace, screenGrace: r.screenGrace, now: now,
         ambiguous: isAmbiguous,
         unresponsive: unresponsivePIDs.contains(r.descriptor.pid),
-        onActiveSpace: onActiveNativeSpace ?? (nativeReadIncomplete ? false : nil))
+        onActiveSpace: onActiveNativeSpace ?? (nativeReadIncomplete ? false : nil),
+        immediate: tilingOnly)
       r.visibilityReason = decision.reason
       guard decision.retained else {
         if !mini && visible > 0 { ambiguous += 1 }
@@ -1261,14 +1264,15 @@ final class AXStore {
           r.restoreRequestedAt = Date()
           AXUIElementSetAttributeValue(r.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         } else if onAnyDisplay(r.frame) { releaseOwnership(r) }
-      } else if r.wantsHidden, Date().timeIntervalSince(r.hideRequestedAt) > 0.5,
+      } else if !tilingOnly, r.wantsHidden,
+        Date().timeIntervalSince(r.hideRequestedAt) > 0.5,
         r.lastMinimized != true {
         let origin = journal.entries.first(where: { $0.token == r.token })?.frame
         let stuck = origin.map {
           cgShowsOriginal(pid: r.descriptor.pid, original: $0, windows: cg, displays: displays)
         } ?? false
         if onAnyDisplay(r.frame) || stuck || parksByMinimizing(r.descriptor.bundle) {
-          hide(r, cgStuckAtOrigin: stuck)
+          hide(r, cgStuckAtOrigin: stuck, parkOnly: parkOnly)
         }
       }
     }
@@ -1476,7 +1480,8 @@ final class AXStore {
     }
     // Placement puts it back on screen; ownership ends when a scan agrees.
   }
-  private func hide(_ r: AXRecord, cgStuckAtOrigin: Bool = false) {
+  private func hide(_ r: AXRecord, cgStuckAtOrigin: Bool = false,
+                    parkOnly: Bool = false) {
     let minimizeOnly = parksByMinimizing(r.descriptor.bundle)
     guard let axMini = axMinimizedRead(r.element) else { return }
     if axMini, !cgStuckAtOrigin {
@@ -1494,6 +1499,10 @@ final class AXStore {
       guard let actual = axFrame(r.element) else { return }
       if r.token != nil, !onAnyDisplay(actual), !cgStuckAtOrigin {
         r.wantsHidden = true
+        // Park-only: being off every display is the whole hide. No Dock
+        // animation, so returning is immediate; Mission Control may still
+        // render a corner sliver of the parked window.
+        if parkOnly { return }
         let error = AXUIElementSetAttributeValue(
           r.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
         if error != .success {
@@ -1530,7 +1539,14 @@ final class AXStore {
       }
       if let observed = axFrame(r.element) { r.frame = observed }
       // A successful park no longer ends the hide: the window is minimized
-      // as well, so no Space preview or Mission Control renders it.
+      // as well, so no Space preview or Mission Control renders it. In
+      // park-only mode the off-screen position is the hide.
+      if parkOnly {
+        if let observed = axFrame(r.element), onAnyDisplay(observed) {
+          logMessage("Window \(r.wid) refuses to be parked (park-only mode)")
+        }
+        return
+      }
     }
     let error = AXUIElementSetAttributeValue(
       r.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
@@ -1576,7 +1592,7 @@ final class AXStore {
     }
   }
   @discardableResult
-  func apply(_ p: Plan) throws -> Bool {
+  func apply(_ p: Plan, tilingOnly: Bool = false, parkOnly: Bool = false) throws -> Bool {
     guard p.epoch == activeEpoch, p.generation == latestGeneration else {
       if !p.hide.isEmpty {
         logMessage(
@@ -1597,17 +1613,26 @@ final class AXStore {
       show(r)
       move(r, placement.frame)
     }
-    for id in p.hide {
-      guard id != dragging else {
-        logMessage("Hide skipped for window \(id): drag")
-        continue
+    if tilingOnly, !p.hide.isEmpty {
+      // Tiling-only has no WM-owned hiding; an engine that asks for it is
+      // not speaking this mode's contract.
+      if Date().timeIntervalSince(lastTilingHideLog) > 30 {
+        lastTilingHideLog = Date()
+        logMessage("Tiling-only: ignored \(p.hide.count) hide request(s)")
       }
-      guard actionable.contains(id) else { continue }
-      guard let r = records[id] else {
-        logMessage("Hide skipped for window \(id): no record")
-        continue
+    } else {
+      for id in p.hide {
+        guard id != dragging else {
+          logMessage("Hide skipped for window \(id): drag")
+          continue
+        }
+        guard actionable.contains(id) else { continue }
+        guard let r = records[id] else {
+          logMessage("Hide skipped for window \(id): no record")
+          continue
+        }
+        hide(r, parkOnly: parkOnly)
       }
-      hide(r)
     }
     pendingAck = nil
     if let action = p.action {

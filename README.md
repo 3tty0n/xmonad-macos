@@ -163,6 +163,17 @@ and is corrected with a log entry. The mode needs a helper with read-only
 SkyLight support; if that is unavailable it logs and keeps the virtual
 workspaces above. See [Spaces design](docs/SPACES.md).
 
+### Public tiling-only mode
+
+If you use native Spaces but want to stay on public APIs, `tilingOnly = True`
+tiles the active Space's visible windows with one workspace per display and
+never parks or minimizes a window for a plan; switching Spaces has no restore
+animation. Per-Space stack/layout memory is unavailable, and workspace
+switching keys are disabled (use native Spaces). `parkOnlyHides = True` is the
+faster virtual-workspace alternative: hidden windows are parked without being
+minimized, so they return without the Dock animation, at the cost of a corner
+sliver in Mission Control. See [Spaces design](docs/SPACES.md).
+
 ## Commands
 
 `make` builds; `xmonad` drives a running instance.

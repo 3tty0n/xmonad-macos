@@ -4,7 +4,7 @@
 module XMonad.MacOS.Engine
   ( xmonad, initialState, reconcile, floatObservedWindow, makePlan, rescreen
   , rescreenWith, checkpoint, restoreCheckpoint, handleEvent
-  , workspaceSummary, retentionGenerations ) where
+  , workspaceSummary, retentionGenerations, checkModes ) where
 import XMonad.Core
 import XMonad.MacOS.Protocol
 import XMonad.MacOS.Spaces (normalSpaceIds, activeSpaceIds, displaySpacesByDisplay,
@@ -113,6 +113,7 @@ reconcile snap = do
       -- The helper must support the mode and policy must have asked for it.
       -- An older helper omits the flag, which keeps virtual workspaces.
       native = nativeSpaces c && snapNativeSpaces snap
+      tiling = tilingOnly c
       -- A failed or partial Space read keeps the previous world: reverting
       -- to minimization for one generation would journal hides the user did
       -- not ask for, and a missing display would freeze that display's
@@ -135,8 +136,11 @@ reconcile snap = do
             _ -> spaceBindings previous
   when (nativeSpaces c && not (snapNativeSpaces snap) && generation previous < 0) $
     trace "nativeSpaces is enabled, but this helper has no read-only Space support; using virtual workspaces"
-  adoptSnapshot snap c previous observed native world bindings now
-  when (generation previous < 0) $ restoreSaved snap c observed
+  adoptSnapshot snap c previous observed native world bindings tiling now
+  when (generation previous < 0 && not tiling) $ restoreSaved snap c observed
+  when tiling $ do
+    fixTilingOnlyView
+    reconcileTilingMembership observed
   when native $ ensureSpaceTags c =<< gets spaceBindings
   unless restarted $ followFloatDrags previous observed
   when native $ do
@@ -177,8 +181,8 @@ retentionGenerations = 3
 
 adoptSnapshot :: Snapshot -> XConfig Layout -> XState
               -> M.Map Window WindowInfo -> Bool -> Maybe [DisplaySpaces]
-              -> M.Map SpaceId WorkspaceId -> UTCTime -> X ()
-adoptSnapshot snap c previous observed native world bindings now = put base
+              -> M.Map SpaceId WorkspaceId -> Bool -> UTCTime -> X ()
+adoptSnapshot snap c previous observed native world bindings tiling now = put base
   { windowset = surviving
   , windowInfo = observed
   , unconfirmed = pending
@@ -202,11 +206,12 @@ adoptSnapshot snap c previous observed native world bindings now = put base
     active = maybe S.empty activeSpaceIds world
     restarted = snapEpoch snap /= epoch previous
     base | restarted =
-             carryWorlds previous (initialState c (snapDisplays snap))
+             if tiling then initialState c (snapDisplays snap)
+                       else carryWorlds previous (initialState c (snapDisplays snap))
          | otherwise = previous
     live = M.keysSet observed
     (rescreened, affinity) = rescreenWith (snapDisplays snap) (windowset base)
-      (M.toList $ displayAffinity base)
+      (M.toList $ if tiling then displayAffinity previous else displayAffinity base)
     -- A window the helper reports as user-minimized is excluded from the
     -- observation on purpose: drop it at once, exactly as before.
     minimizedNow = S.fromList [wid wi | wi <- snapWindows snap
@@ -221,13 +226,29 @@ adoptSnapshot snap c previous observed native world bindings now = put base
                                      , M.notMember w prior]) prior
     expired = M.filter (\seen -> snapGeneration snap - seen > retentionGenerations)
                        stamped
-    pending = M.difference stamped expired
+    pending
+      | tiling = M.empty
+      | otherwise = M.difference stamped expired
     -- Only a user-minimized window or one whose grace has run out leaves now.
     -- A window whose workspace vanished is absent from @rescreened@, so it is
     -- not in @missing@ and its entry clears without touching the stack.
-    dropped = S.union minimizedNow (M.keysSet expired)
-    surviving = foldr W.delete rescreened
+    dropped
+      -- Tiling-only keeps no hidden workspace, so a window the latest
+      -- snapshot no longer shows (closed, user-minimized, or moved to
+      -- another native Space) leaves the window set immediately instead of
+      -- being re-placed for a grace.
+      | tiling = S.fromList
+          [w | w <- W.allWindows rescreened, S.notMember w live]
+      | otherwise = S.union minimizedNow (M.keysSet expired)
+    surviving0 = foldr W.delete rescreened
       [w | w <- W.allWindows rescreened, S.member w dropped]
+    -- Tiling-only has one workspace per display, but a window the user
+    -- floated should stay floating if it survived the epoch. No layout or
+    -- per-Space stack memory is carried.
+    surviving
+      | tiling && restarted =
+          surviving0 {W.floating = M.restrictKeys (W.floating (windowset previous)) live}
+      | otherwise = surviving0
 
 -- A native Space change or a display wake makes the helper re-announce the
 -- active Space, which bumps the epoch and rebuilds the world. The rebuild sees
@@ -287,7 +308,9 @@ admitNewWindows c observed = forM_ (M.elems observed) $ \wi -> do
   s <- get
   let w = wid wi
       native = nativeSpacesOn s
+      tiling = tilingOnly c
       bound = tagForSpace (spaceBindings s) (windowSpace wi)
+      tilingTag = M.lookup (onDisplay wi) (displayAffinity s)
   unless (W.member w (windowset s) || S.member w (ignoredWindows s)) $ do
     let ws = windowset s
         here = W.currentTag ws
@@ -297,9 +320,10 @@ admitNewWindows c observed = forM_ (M.elems observed) $ \wi -> do
         -- safe fallback for a window the user can actually see opening.
         target
           | native = fromMaybe onDisplayTag bound
+          | tiling = fromMaybe onDisplayTag tilingTag
           | otherwise = onDisplayTag
     put s {windowset=
-      if native && W.tagMember target ws
+      if (native || tiling) && W.tagMember target ws
         then W.insertUpIn target w ws
         else W.view here . W.insertUp w . W.view target $ ws}
     -- Dialogs float by default, and so does a window the config marks
@@ -319,12 +343,18 @@ admitNewWindows c observed = forM_ (M.elems observed) $ \wi -> do
     -- Say so now instead of silently letting the window sit in a hidden
     -- workspace until the next snapshot.
     ws' <- gets windowset
-    case bound >>= \t ->
+    when native $ case bound >>= \t ->
            if W.member w ws' && W.findTag w ws' /= Just t then Just t else Nothing of
       Just t -> trace $ "Native Space policy: window " ++ show w
                 ++ " belongs on workspace " ++ show t
                 ++ "; read-only Spaces cannot move it across native Spaces"
       Nothing -> pure ()
+    when tiling $ case tilingTag of
+      Just t | W.member w ws', W.findTag w ws' /= Just t -> do
+        trace $ "Tiling-only: manageHook moved window " ++ show w
+             ++ "; keeping it on workspace " ++ show t
+        modify $ \st -> st {windowset = W.shiftWin t w (windowset st)}
+      _ -> pure ()
     -- A window of an accessory app has no ordinary activation path: the app
     -- has no Dock icon and macOS may leave its panel behind the active app.
     -- A system dialog opened while another app is focused may stay behind in
@@ -336,6 +366,44 @@ admitNewWindows c observed = forM_ (M.elems observed) $ \wi -> do
       modify $ \st -> st
         { pendingFocus = Just (nextActionId st + 1, w)
         , nextActionId = nextActionId st + 1 }
+
+-- Tiling-only: one workspace per display, chosen once and remembered by
+-- display affinity. No per-Space stacks, layouts or hiding.
+tilingTargets :: XState -> M.Map Int WorkspaceId
+tilingTargets s = M.fromList
+  [ (displayID (W.screenDetail sc), t)
+  | sc <- W.screens (windowset s)
+  , Just t <- [M.lookup (displayID (W.screenDetail sc)) (displayAffinity s)]
+  ]
+
+-- Put every screen back on its display's single workspace. Landing on any
+-- other tag through M-1..0 or a programmatic view cannot show that tag's
+-- windows without hiding the visible ones, which tiling-only mode forbids.
+fixTilingOnlyView :: X ()
+fixTilingOnlyView = do
+  s <- get
+  let targets = tilingTargets s
+      screens = W.screens (windowset s)
+      changed = any (\sc ->
+        M.lookup (displayID (W.screenDetail sc)) targets
+          /= Just (W.tag (W.workspace sc))) screens
+  when (changed && not (M.null targets)) $ do
+    trace "Tiling-only: workspace switching is unavailable; use native Mission Control Spaces"
+    modify $ \st -> st {windowset = assignScreenTags targets (windowset st)}
+
+-- A window moved to another workspace by M-S-n, doShift or a layout is put
+-- back on its display's single workspace. No native Space is moved.
+reconcileTilingMembership :: M.Map Window WindowInfo -> X ()
+reconcileTilingMembership infos = forM_ (M.toList infos) $ \(w, wi) -> do
+  s <- get
+  case M.lookup (onDisplay wi) (displayAffinity s) of
+    Just target -> case W.findTag w (windowset s) of
+      Just from | from /= target -> do
+        trace $ "Tiling-only: window " ++ show w ++ " belongs on workspace "
+             ++ show target ++ " (was " ++ show from ++ ")"
+        modify $ \st -> st {windowset = W.shiftWin target w (windowset st)}
+      _ -> pure ()
+    Nothing -> pure ()
 
 -- New Spaces can be created after startup, and an overflow Space gets a
 -- generated tag. Both need a workspace before a window can join them.
@@ -461,6 +529,10 @@ floatObservedWindow w = do
 -- should show.
 makePlan :: X Plan
 makePlan = do
+  c <- asks config
+  -- Tiling-only has one workspace per display; a view to another tag cannot
+  -- be honored without hiding the visible windows.
+  when (tilingOnly c) fixTilingOnlyView
   -- A configured workspace can be bound to another display's Space, and a
   -- configured tag beyond the last Space has no Space at all. Native Spaces
   -- are read-only, so the workspace cannot be brought to this screen: put the
@@ -490,15 +562,21 @@ makePlan = do
         [(w, t) | wspace <- W.workspaces (windowset s0)
                 , let t = W.tag wspace
                 , w <- W.integrate' (W.stack wspace)]
-      allowed w = not native || case M.lookup w (windowInfo s0) of
-        Just wi -> case windowSpace wi of
-          Just sid -> S.member sid desired && S.member sid activeNow
-            && M.lookup sid (spaceBindings s0) == M.lookup w currentTags
-          Nothing -> False
-        Nothing -> False
+      allowed w
+        | tilingOnly c = case M.lookup w (windowInfo s0) of
+            Just wi -> case M.lookup (onDisplay wi) (displayAffinity s0) of
+              Just t -> M.lookup w currentTags == Just t
+              Nothing -> True
+            Nothing -> False
+        | native = case M.lookup w (windowInfo s0) of
+            Just wi -> case windowSpace wi of
+              Just sid -> S.member sid desired && S.member sid activeNow
+                && M.lookup sid (spaceBindings s0) == M.lookup w currentTags
+              Nothing -> False
+            Nothing -> False
+        | otherwise = True
   screens <- gets (W.screens . windowset)
   placements <- concat <$> mapM (placeScreen native allowed) screens
-  c <- asks config
   catchX (logHook c) (pure ())
   s <- get
   let ws = windowset s
@@ -528,9 +606,11 @@ makePlan = do
     , planBorders = [BorderWidth w n | (w,n) <- M.toList (borderOverrides s)]
     , planFloating = floats
     , planOverlay = overlayList
-    , planHide = [w | w <- W.allWindows ws, S.notMember w shownSet
-                 , S.notMember w pending
-                 , not native || allowed w]
+    , planHide =
+        if tilingOnly c then []
+        else [w | w <- W.allWindows ws, S.notMember w shownSet
+               , S.notMember w pending
+               , not native || allowed w]
     , planFocus = focusReq
     , planAction = case focusReq of
         Just _ -> fst <$> pendingFocus s
@@ -778,7 +858,7 @@ xmonad user = do
   let c = user {layoutHook = Layout (layoutHook user)}
       conf = XConf c
       keymap = keys c c
-  either (ioError . userError) pure (checkWorkspaces c)
+  either (ioError . userError) pure (checkModes c >> checkWorkspaces c)
   emit (handshake c keymap)
   unless ("--check-config" `elem` args) $ do
     (_,initial) <- runX conf (initialState c [])
@@ -787,6 +867,19 @@ xmonad user = do
 
 -- Workspace tags name things the user types and the helper displays, so they
 -- have to exist and be distinguishable.
+-- Modes have different hiding and Space assumptions; combining them would
+-- be a silent no-op for one of the fields, so it is a hard configuration
+-- error as upstream's unsupported APIs are.
+checkModes :: XConfig Layout -> Either String ()
+checkModes c
+  | nativeSpaces c && tilingOnly c =
+      Left "nativeSpaces and tilingOnly are mutually exclusive"
+  | tilingOnly c && parkOnlyHides c =
+      Left "parkOnlyHides does not apply to tilingOnly mode"
+  | nativeSpaces c && parkOnlyHides c =
+      Left "parkOnlyHides does not apply to nativeSpaces mode"
+  | otherwise = Right ()
+
 checkWorkspaces :: XConfig Layout -> Either String ()
 checkWorkspaces c
   | null tags = Left "workspaces must not be empty"
@@ -807,7 +900,10 @@ handshake c keymap = object
   ,"focusFollowsMouse" .= focusFollowsMouse c
   -- Opt-in: the helper loads read-only SkyLight symbols only when this is
   -- true, so the default build keeps the public-API-only contract.
-  ,"nativeSpaces" .= nativeSpaces c]
+  ,"nativeSpaces" .= nativeSpaces c
+  -- Public-API-only tiling mode and park-only hides; both are opt-in.
+  ,"tilingOnly" .= tilingOnly c
+  ,"parkOnly" .= parkOnlyHides c]
 
 mouseActionName :: MouseAction -> String
 mouseActionName MouseMove = "move"

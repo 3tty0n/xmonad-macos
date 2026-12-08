@@ -120,6 +120,8 @@ it. Floats of other apps can be covered by a tiled window.
 | `mouseBindings` | `move` / `resize` / `raise` |
 | Multi-screen | One virtual workspace per display; hotplug by display ID |
 | `nativeSpaces` | Opt-in read-only native Mission Control Spaces: one Space ↔ one workspace, active-Space follow, no minimize on Space switches; `M-S-n` across Spaces is corrected and logged; requires a matching helper |
+| `tilingOnly` | Public-API tiling-only Spaces: one workspace per display, no WM-owned hiding, epoch rebuild from the active Space's visible windows; workspace views/shifts and hiding layouts are refused/logged; no per-Space layout memory |
+| `parkOnlyHides` | Virtual workspaces hide by parking without `AXMinimized` (faster restore; Mission Control corner sliver); Finder still minimizes; not combinable with `tilingOnly` or `nativeSpaces` |
 | Borders / `focusFollowsMouse` | Overlay; on by default |
 | Native tabs, Stage Manager, Spaces | Not implemented |
 

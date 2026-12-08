@@ -109,6 +109,40 @@ the helper reports that and virtual workspaces continue. See
 `xmonad status` and `xmonad doctor` include the Space world and availability;
 `--diagnose` prints them directly.
 
+### Public tiling-only Spaces (Option B)
+
+If you use native Spaces but do not want private APIs, `tilingOnly = True`
+tiles the visible windows of the active Space with one workspace per display:
+
+```haskell
+main = xmonad $ def { tilingOnly = True }
+```
+
+No window is parked or minimized for a plan, so switching a native Space has
+no restore animation and the recovery journal is not used for Space switching.
+On every Space switch or display wake the window set is rebuilt from the
+windows that Space currently shows; old-Space windows are dropped rather than
+hidden. Floating membership survives for windows that remain visible, but
+stack order, layout state and per-Space focus memory do not, because public
+APIs expose no Space ID. `M-1..0`, `M-S-n`, screen moves and `doShift` cannot
+switch or move between Spaces: the attempt is logged and the window stays on
+its display's workspace. Minimize/hiding layouts become no-ops. Use the
+trackpad, Mission Control or the system's Space shortcuts.
+
+### Park-only hides
+
+`parkOnlyHides = True` keeps virtual workspaces but parks hidden windows
+without `AXMinimized`, so bringing them back skips the Dock animation:
+
+```haskell
+main = xmonad $ def { parkOnlyHides = True }
+```
+
+Mission Control may still render a corner sliver of a parked window, and
+Finder is still minimized because it refuses position-only parking. The
+recovery journal is written before the park. This mode cannot be combined with
+`tilingOnly` or `nativeSpaces`; the engine rejects that configuration.
+
 ## Displays and focus
 
 One virtual workspace per display by default. Screen 0 is the macOS primary.

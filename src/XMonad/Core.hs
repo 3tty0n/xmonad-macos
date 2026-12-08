@@ -69,6 +69,14 @@ data XConfig l = XConfig
   -- symbols; when this is False (the default) virtual workspaces keep the
   -- public-API-only contract documented in docs/DESIGN.md.
   , nativeSpaces :: Bool
+  -- Public-API-only tiling mode: one workspace per display, no WM-owned
+  -- hiding, and a rebuild from the active Space's visible windows on every
+  -- epoch change. Native Spaces are switched with macOS controls.
+  , tilingOnly :: Bool
+  -- Faster virtual-workspace switching: hidden windows are parked without
+  -- AXMinimized. A corner sliver can remain in Mission Control. Valid only in
+  -- the default virtual-workspace mode.
+  , parkOnlyHides :: Bool
   }
 data XConf = XConf { config :: XConfig Layout }
 

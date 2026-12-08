@@ -270,6 +270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   // Opt-in read-only native Mission Control Spaces (docs/SPACES.md Option A).
   private var nativeSpacesEnabled = false
   private var nativeSpacesActive = false
+  private var tilingOnly = false
+  private var parkOnly = false
   private var lastSpaces: [NativeSpaceDisplay] = []
   private var lastSpaceSwitch: (space: UInt64, at: Date)?
   private var pruneLogs =
@@ -510,6 +512,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       "scanCooling": lastScanMetrics.appsCoolingDown,
       "scanTimeouts": lastScanMetrics.appsTimedOut,
       "nativeSpaces": nativeSpacesActive,
+      "tilingOnly": tilingOnly,
+      "parkOnly": parkOnly,
       "spaceWorld": lastSpaces.map {
         ["display": $0.display, "current": $0.current,
          "spaces": $0.spaces.filter { $0.type == 0 }.map(\.id)]
@@ -734,6 +738,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         width: look.borderWidth, color: look.borderColor, normal: look.normalBorderColor)
       borderDefaultWidth = border.width
       nativeSpacesEnabled = look.nativeSpaces
+      tilingOnly = look.tilingOnly
+      parkOnly = look.parkOnly
+      if tilingOnly {
+        // A reload from virtual-workspace mode may have left owned hides;
+        // tiling-only keeps every window its Space shows.
+        axQueue.async { [weak self] in self?.store.restoreAll() }
+      }
+      if parkOnly {
+        logMessage(
+          "parkOnlyHides is on: hidden windows stay parked off-screen; "
+            + "Mission Control may still show a corner sliver")
+      }
       if !nativeSpacesEnabled {
         nativeSpacesActive = false
         lastSpaces = []
@@ -786,7 +802,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       axQueue.async { [weak self] in
         guard let self = self else { return }
         do {
-          let applied = try self.store.apply(plan)
+          let applied = try self.store.apply(
+            plan, tilingOnly: self.tilingOnly, parkOnly: self.parkOnly)
           let ack = applied ? self.store.takeAck() : nil
           let prints = self.store.fingerprints()
           DispatchQueue.main.async {
@@ -1113,7 +1130,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       guard let self = self else { return }
       let result = self.store.scan(
         apps: apps, displays: displays, generation: seq, epoch: ep,
-        nativeSpaces: self.nativeSpacesEnabled)
+        nativeSpaces: self.nativeSpacesEnabled, tilingOnly: self.tilingOnly,
+        parkOnly: self.parkOnly)
       let prints = self.store.fingerprints()
       DispatchQueue.main.async {
         self.scanInFlight = false

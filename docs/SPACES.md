@@ -4,9 +4,10 @@ This document records the architectural options for using `xmonad-macos` alongsi
 macOS native Mission Control Spaces, including trade-offs in responsiveness,
 API stability, and System Integrity Protection (SIP) requirements.
 
-**Option A is implemented as an opt-in mode.** The default remains the
+**Options A and B are implemented as opt-in modes.** The default remains the
 public-API virtual-workspace behavior described in [DESIGN.md](DESIGN.md).
-Set `nativeSpaces = True` in `xmonad.hs` and rebuild/restart with a matching
+Option A uses read-only private symbols; Option B stays on public APIs.
+Set the corresponding field in `xmonad.hs` and rebuild/restart with a matching
 helper:
 
 ```haskell
@@ -195,6 +196,62 @@ The mode is deliberately small in surface area and conservative in failure:
 
 ---
 
+## Option B as implemented
+
+Both Option B paths stay strictly on public AX/CG/AppKit APIs. They are
+separate modes and cannot be combined with each other or with `nativeSpaces`;
+
+### Tiling-only Spaces mode
+
+`tilingOnly = True` makes the active native Space the only workspace content:
+
+- One workspace per display, remembered by display affinity. Visible windows
+  are admitted to their display's workspace and tiled with the configured
+  layout.
+- **No WM-owned hiding.** A plan never contains a hide, the helper ignores a
+  hide request in this mode, and configuring the mode restores any hides left
+  by a previous virtual-workspace session. The recovery journal is therefore
+  not used for Space switching.
+- On every epoch change (a native Space switch or display wake) the
+  `StackSet` is rebuilt strictly from the windows the active Space shows. Old
+  Space windows disappear from the model instead of being parked; a window
+  absent from the latest snapshot is dropped immediately, not kept for a
+  grace, because there is no hidden workspace to preserve.
+- Floating membership survives an epoch for windows that are still visible.
+  Per-Space stack order, layout state and focus memory do **not**, because
+  public APIs expose no Space ID (the Option B trade-off).
+- `M-1..0`, `M-S-n`, screen moves and `doShift` cannot hide or move between
+  Spaces; they are refused, logged to `bridge.log`, and the window returns to
+  its display's workspace. Switch native Spaces with the trackpad, Mission
+  Control or the system shortcuts.
+- `Minimize` and other hiding layouts become no-ops: a window they omit stays
+  where it was, visible, rather than being parked.
+- No private symbols are loaded. The mode requires only the public helper.
+
+```haskell
+main = xmonad $ def { tilingOnly = True }
+```
+
+### Park-only hides (virtual workspaces)
+
+`parkOnlyHides = True` keeps the default virtual workspaces but changes how a
+hidden window is hidden. The helper parks it off-screen and **does not** set
+`AXMinimized`; restoring it needs no Dock animation. The trade-off is the
+documented corner sliver in Mission Control. Finder still minimizes because it
+refuses position-only parking. The recovery journal is still written before
+the park, so restart/recovery restores the window.
+
+```haskell
+main = xmonad $ def { parkOnlyHides = True }
+```
+
+`parkOnlyHides` cannot be combined with `tilingOnly` (which never hides) or
+`nativeSpaces` (which only hides logical minimizes on the active Space); the
+engine rejects the configuration with a clear error.
+
+---
+---
+
 ## Summary Comparison
 
 | Capability | Option A (Read-Only CGS/SLS) | Option B (Public API / Tiling-Only) | Option C (SIP-Off + Dock Injection) |
@@ -207,6 +264,8 @@ The mode is deliberately small in surface area and conservative in failure:
 | Eliminates cross-Space frame ambiguity | Yes | Partial (focused peer only) | Yes |
 | macOS upgrade resilience | Medium | High | Low |
 
-Option A is the implemented mode (`nativeSpaces = True`), default off. It is
-read-only: Space creation, deletion, and moving a window from one Space to
-another are not performed by `xmonad-macos`.
+Options A and B are implemented as separate opt-in modes and are default off.
+They are read-only: Space creation, deletion, and moving a window from one
+Space to another are not performed by `xmonad-macos`. Option A
+(`nativeSpaces = True`) needs read-only private symbols; Option B
+(`tilingOnly = True` or `parkOnlyHides = True`) stays on public APIs.

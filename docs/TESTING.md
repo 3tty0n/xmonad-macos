@@ -43,7 +43,7 @@ hotplug or mixed Retina.
   and quit were confirmed.
 - Latest local checks (2026-12-08): `make check` and `make build` passed
   (with a workspace-local cabal index/store because this session could not
-  write the user's cabal cache); 486 portable Swift checks, 582 static checks,
+  write the user's cabal cache); 488 portable Swift checks, 585 static checks,
   the Haskell core tests (including the new `SpaceTests`) and the NDJSON
   integration.
 - 2026-12-01: overlay/always-in-front policy (system dialogs, accessory
@@ -84,6 +84,13 @@ hotplug or mixed Retina.
   No desktop session was started with `nativeSpaces = True`: Space switching,
   shortcut forwarding, minimize-free restore and multi-display following are
   **not** desktop-verified.
+- 2026-12-09: Option B implemented as two public-API-only opt-ins.
+  `tilingOnly = True` (one workspace per display, no hides, epoch rebuild from
+  visible windows, refused workspace views/shifts) has pure engine tests.
+  `parkOnlyHides = True` parks without `AXMinimized` and is plumbed through
+  configure in both directions. Neither was exercised on a desktop: Space
+  switching, the no-hide rebuild, refused views, and park-only restore/sliver
+  behavior are **not** desktop-verified.
 - Recent regressions covered: transient AX eligibility reads, Settings focus
   takeover, popup-role classification and queued-hover invalidation. The log
   showed a known window briefly leaving with `eligible=false` and returning
@@ -91,7 +98,8 @@ hotplug or mixed Retina.
 
 **Not desktop-verified:** hotplug, mixed Retina, native Space transitions,
 the opt-in native-Spaces mode (Space follow, shortcut forwarding, no-minimize
-restore, multi-display binding), the 8s wedged-AX-queue exit path, crash
+restore, multi-display binding), Option B (tiling-only rebuild/refusals and
+park-only restore), the 8s wedged-AX-queue exit path, crash
 injection between journal write and minimize confirmation, Magnifier,
 BoringWindows, NamedScratchpad, NoBorders, Settings/popup focus fixes,
 transient-read workspace/stack stability, floating-drag overlay repaint, the
@@ -151,6 +159,9 @@ display and Stage Manager off. TCC permission requires interactive consent.
 | `nativeSpaces` + `M-2` / `M-1` | Forwards Control-2/1; the view switch completes; with the shortcut disabled the log says so and the view returns after ~3s |
 | `nativeSpaces` + `M-S-2` | The window returns to its Space's workspace; bridge.log records the read-only refusal |
 | `nativeSpaces` + fullscreen Space | Tiling is suspended while the fullscreen Space is active and resumes on return |
+| `tilingOnly = True` + trackpad Space switch | The new Space's visible windows are tiled; the old Space's windows vanish from the layout with no Dock item and no hide |
+| `tilingOnly` + `M-2` / `M-S-2` | Refused and logged; the screen/window stays on its display's workspace |
+| `parkOnlyHides = True` + `M-2` then `M-1` | Windows return without the Dock unminimize animation; check for a Mission Control corner sliver |
 | Native full-screen | Suspends tiling |
 | Temporary AX timeout | Does not re-adopt known windows or change their stack/workspace |
 

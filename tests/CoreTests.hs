@@ -30,6 +30,7 @@ import RefocusLastTests (runRefocusLastTests)
 import ResizableThreeColTests (runResizableThreeColTests)
 import SpawnOnTests (runSpawnOnTests)
 import SpaceTests (runSpaceTests)
+import TilingOnlyTests (runTilingOnlyTests)
 import MouseResizableTileTests (runMouseResizableTileTests)
 import TwoPanePersistentTests (runTwoPanePersistentTests)
 import WorkspaceNamesTests (runWorkspaceNamesTests)
@@ -808,6 +809,7 @@ main = do
   runWorkspaceNamesTests
   runSpawnOnTests
   runSpaceTests
+  runTilingOnlyTests
   runTwoPanePersistentTests
   runMouseResizableTileTests
   testUpdatePointer

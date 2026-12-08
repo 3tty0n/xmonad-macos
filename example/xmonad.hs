@@ -41,6 +41,12 @@ main = xmonad
         -- instead of paging windows off-screen. Read-only, falls back to the
         -- virtual workspaces above. See docs/SPACES.md.
         -- , nativeSpaces = True
+        -- Option B, public APIs only: tile only the active native Space's
+        -- visible windows with one workspace per display (no hiding), or
+        -- keep virtual workspaces but park hides without minimizing them.
+        -- These are mutually exclusive with nativeSpaces and each other.
+        -- , tilingOnly = True
+        -- , parkOnlyHides = True
         , logHook = updatePointer (0.5, 0.5) (0, 0)
             >> broadcastMessage (SetMosaicResizeFactor (103/100))
             >> sendMessage RepairMosaicWeights -- one-time repair of old saved shares

@@ -42,6 +42,18 @@ logged. The mode uses runtime-loaded private read-only symbols; if they are
 missing, the helper says so and virtual workspaces continue. See
 [SPACES.md](SPACES.md).
 
+### Public tiling-only and park-only modes
+
+`tilingOnly = True` needs no private symbol: one workspace per display,
+visible windows tiled, no WM-owned hiding, and an epoch rebuild strictly from
+the active Space's windows. Old-Space windows are dropped rather than parked;
+workspace views/shifts are refused and logged; per-Space layouts are not
+remembered because public APIs expose no Space ID. `parkOnlyHides = True`
+keeps virtual workspaces but parks hidden windows without `AXMinimized`, so
+restoring them skips the Dock animation at the cost of a Mission Control
+corner sliver. The two modes are mutually exclusive and cannot be combined
+with `nativeSpaces`; see [SPACES.md](SPACES.md).
+
 A mod-drag floats a window the way upstream does, on motion: a mod-click
 that never moves only focuses, so a full-screen window is not left behind
 as a full-screen float that a checkpoint would restore forever.

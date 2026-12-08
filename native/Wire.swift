@@ -242,7 +242,8 @@ func windowVisibilityDecision(known: Bool, owned: Bool, orphaned: Bool,
                               screenGrace: VisibilityGrace, now: Double,
                               ambiguous: Bool = false,
                               unresponsive: Bool = false,
-                              onActiveSpace: Bool? = nil) -> VisibilityDecision {
+                              onActiveSpace: Bool? = nil,
+                              immediate: Bool = false) -> VisibilityDecision {
   if minimized && !owned {
     return VisibilityDecision(retained: false, actionable: false, reason: "user-minimized")
   }
@@ -280,7 +281,10 @@ func windowVisibilityDecision(known: Bool, owned: Bool, orphaned: Bool,
   let hiddenOK = hidden == false
   let visibleOK = onScreen == true
   let retainedHidden = hiddenOK || (known && hiddenGrace.retainsKnown(at: now))
-  let retainedScreen = visibleOK || (known && screenGrace.retainsKnown(at: now))
+  // Tiling-only has no hidden workspace to keep a departed window for, so a
+  // negative CG observation drops it at once instead of using the grace.
+  let retainedScreen = visibleOK
+    || (known && !immediate && screenGrace.retainsKnown(at: now))
   let retained = retainedHidden && (owned || orphaned || retainedScreen)
     && (known || (onScreen != nil && readsReady))
     && (known || !ambiguous)
@@ -795,6 +799,10 @@ struct Appearance {
   // Opt-in read-only native-Space integration. The private SkyLight symbols
   // are loaded only when this is true.
   var nativeSpaces = false
+  // Public-API tiling-only Spaces: never park or minimize for a plan.
+  var tilingOnly = false
+  // Faster virtual-workspace switching: park without AXMinimized.
+  var parkOnly = false
 }
 enum PointerMode: String, Codable { case move, resize, raise }
 struct MouseBind: Codable, Equatable {
@@ -809,6 +817,7 @@ enum EngineMessage: Decodable {
   private enum CodingKeys: String, CodingKey {
     case type, `protocol`, keys, mouseMask, mouse, name, wid
     case borderWidth, borderColor, normalBorderColor, focusFollowsMouse, nativeSpaces
+    case tilingOnly, parkOnly
     case mask, button, action, bounds, focus
   }
   init(from decoder: Decoder) throws {
@@ -823,7 +832,9 @@ enum EngineMessage: Decodable {
           ?? "#dddddd",
         focusFollowsMouse: try c.decodeIfPresent(Bool.self, forKey: .focusFollowsMouse) ?? false,
         mouse: mouse,
-        nativeSpaces: try c.decodeIfPresent(Bool.self, forKey: .nativeSpaces) ?? false)
+        nativeSpaces: try c.decodeIfPresent(Bool.self, forKey: .nativeSpaces) ?? false,
+        tilingOnly: try c.decodeIfPresent(Bool.self, forKey: .tilingOnly) ?? false,
+        parkOnly: try c.decodeIfPresent(Bool.self, forKey: .parkOnly) ?? false)
       self = .configure(
         try c.decode(Int.self, forKey: .protocol),
         try c.decode([KeyBinding].self, forKey: .keys),

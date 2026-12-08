@@ -166,5 +166,6 @@ test-suite core-tests
     ResizableThreeColTests
     SpawnOnTests
     SpaceTests
+    TilingOnlyTests
     WorkspaceNamesTests
   build-depends: xmonad-macos

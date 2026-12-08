@@ -977,11 +977,14 @@ import Foundation
           "a plan can ask for a forwarded native Space switch")
     let configureJSON = """
       {"type":"configure","protocol":1,"keys":[],"mouseMask":8,
-       "mouse":[{"mask":8,"button":1,"action":"move"}],"nativeSpaces":true}
+       "mouse":[{"mask":8,"button":1,"action":"move"}],"nativeSpaces":true,
+       "tilingOnly":true,"parkOnly":false}
       """
     let message = try! JSONDecoder().decode(EngineMessage.self, from: Data(configureJSON.utf8))
     if case .configure(_, _, _, let look) = message {
       check(look.nativeSpaces, "configure opts in to native Spaces")
+      check(look.tilingOnly && !look.parkOnly,
+            "configure carries the public tiling-only and park-only modes")
     } else {
       check(false, "configure message decoded as something else")
     }
@@ -999,6 +1002,13 @@ import Foundation
       omitsMetadata: true) == false, "metadata exception cannot admit same-frame peers")
     var screen = VisibilityGrace()
     var hidden = VisibilityGrace()
+    let plainGrace = VisibilityGrace()
+    let immediateDrop = windowVisibilityDecision(
+      known: true, owned: false, orphaned: false, minimized: false, hidden: false,
+      onScreen: false, readsReady: true, hiddenGrace: plainGrace, screenGrace: plainGrace,
+      now: 0, immediate: true)
+    check(!immediateDrop.retained,
+          "tiling-only drops an off-screen window without a grace")
     hidden.observe(true, at: 0)
     func decide(_ now: Double, known: Bool = true, owned: Bool = false,
                 minimized: Bool = false, isHidden: Bool? = false,
