@@ -30,25 +30,23 @@ main = xmonad
         -- Ten workspaces: M-1..M-9 then M-0; M-S-N moves the focused window.
         , workspaces = map show ([1..9] :: [Int]) ++ ["0"]
         -- spacing 4 means a four-point inset on each window edge (eight between tiles).
-        , borderWidth = 1                -- 0 disables this
+        , borderWidth = 2                -- 0 disables this
         , focusedBorderColor = "#ff0000" -- "#61afef"
         , normalBorderColor = "#dddddd"
         -- Focus follows the mouse, and the pointer follows the focus: moving
         -- onto a window focuses it, and a keyboard focus change brings the
         -- pointer to the centre of the window it landed on.
-        , focusFollowsMouse = True
+        , focusFollowsMouse = False
         , logHook = updatePointer (0.5, 0.5) (0, 0)
             >> broadcastMessage (SetMosaicResizeFactor (103/100))
             >> sendMessage RepairMosaicWeights -- one-time repair of old saved shares
         -- smartBorders drops the border when a lone window fills the tile.
         -- M-r flips the current layout left to right.
-        , layoutHook = smartBorders $ spacing 5 $ mkToggle (single REFLECTX) $
+        , layoutHook = smartBorders $ spacing 15 $ mkToggle (single REFLECTX) $
             Tall 1 (3/100) (1/2)
             ||| ThreeColMid 1 (3/100) (1/2)     -- ThreeColMid for a centred master
             ||| Circle
             ||| Mirror (Tall 1 (3/100) (1/2))
-            -- Mosaic multiplies the focused weight by 1.03 on Expand (Shrink divides).
-            -- Its first parameter must be > 1, unlike Tall's additive 3/100 delta.
             ||| mosaic (103/100) [1,1,1]
             ||| Full
         , manageHook = composeAll
@@ -56,6 +54,9 @@ main = xmonad
             -- , bundleId =? "com.mitchellh.ghostty" --> doShift "2"
             -- , title =? "A window to leave alone" --> doIgnore
             ]
+        -- System Settings windows float (above) and stay in front of the
+        -- tiling, even when another application has the focus.
+        , alwaysOnTop = bundleId =? "com.apple.systempreferences"
         }
       [ ("M-f", toggleFloat)
       , ("M-t", toggleFloat)
