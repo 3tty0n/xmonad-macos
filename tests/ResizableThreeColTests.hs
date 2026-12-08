@@ -39,6 +39,10 @@ baseState = XState
   , extensibleState = M.empty
   , menuBarText = Nothing
   , unconfirmed = M.empty
+  , nativeSpacesOn = False
+  , nativeSpaceWorld = Nothing
+  , spaceBindings = M.empty
+  , spaceSwitchPending = M.empty
   }
   where plain = ResizableThreeCol 1 (3/100) (1/2) []
 

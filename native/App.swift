@@ -38,10 +38,18 @@ let commandNotification = Notification.Name("org.xmonad.XMonadMac.command")
 // panel such as Box Drive's integration window is a real surface with no Dock
 // icon; ignoring it leaves it unmanaged, unfocused and behind the tiles.
 func descriptors(keeping known: Set<pid_t> = []) -> [AppDescriptor] {
-  let windowPIDs = onScreenApplicationPIDs()
-  return NSWorkspace.shared.runningApplications.compactMap { app in
+  let running = NSWorkspace.shared.runningApplications
+  let me = getpid()
+  var cachedWindowPIDs: Set<pid_t>?
+  func windowPIDs() -> Set<pid_t> {
+    if let existing = cachedWindowPIDs { return existing }
+    let computed = onScreenApplicationPIDs()
+    cachedWindowPIDs = computed
+    return computed
+  }
+  return running.compactMap { app in
     let pid = app.processIdentifier
-    guard pid != getpid() else { return nil }
+    guard pid != me else { return nil }
     let bundle = app.bundleIdentifier ?? ""
     let accessory: Bool
     switch app.activationPolicy {
@@ -51,10 +59,13 @@ func descriptors(keeping known: Set<pid_t> = []) -> [AppDescriptor] {
       // com.apple.* accessory agents are system UI (Spotlight, Control
       // Center, authorization prompts); they are not tiling clients. An
       // anonymous agent has no bundle to identify its window either.
+      guard !bundle.isEmpty, !bundle.hasPrefix("com.apple.") else { return nil }
+      let isKnown = known.contains(pid)
       guard
         accessoryAppIsManaged(
-          bundle: bundle, hasOnScreenWindow: windowPIDs.contains(pid),
-          known: known.contains(pid))
+          bundle: bundle,
+          hasOnScreenWindow: isKnown ? true : windowPIDs().contains(pid),
+          known: isKnown)
       else { return nil }
       accessory = true
     default:
@@ -220,6 +231,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var sleepPaused = false
   private var scanInFlight = false, scanAgain = false
   private var scanWork: DispatchWorkItem?
+  private var spaceSettleWork: DispatchWorkItem?
+  private var sessionPersistWork: DispatchWorkItem?
+  private var pendingSessionData: Data?
+  private var lastPersistedSessionData: Data?
   private var pointerUpdateInFlight = false
   private var pointerPendingPoint: CGPoint?
   private var pointerPendingEnd: CGPoint?
@@ -252,6 +267,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var suppressShortcuts = UserDefaults.standard.bool(forKey: suppressDefaultsKey)
   private var logDiagnostics = UserDefaults.standard.bool(forKey: logKeysDefaultsKey)
   private var lastPlanLog: String?
+  // Opt-in read-only native Mission Control Spaces (docs/SPACES.md Option A).
+  private var nativeSpacesEnabled = false
+  private var nativeSpacesActive = false
+  private var lastSpaces: [NativeSpaceDisplay] = []
+  private var lastSpaceSwitch: (space: UInt64, at: Date)?
   private var pruneLogs =
     UserDefaults.standard.object(forKey: pruneLogsDefaultsKey) as? Bool ?? true
   private var axBusySince: Date?
@@ -489,6 +509,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       "scanDeferred": lastScanMetrics.appsDeferred,
       "scanCooling": lastScanMetrics.appsCoolingDown,
       "scanTimeouts": lastScanMetrics.appsTimedOut,
+      "nativeSpaces": nativeSpacesActive,
+      "spaceWorld": lastSpaces.map {
+        ["display": $0.display, "current": $0.current,
+         "spaces": $0.spaces.filter { $0.type == 0 }.map(\.id)]
+      },
       // Published for external bars: sketchybar, Übersicht, a shell loop.
       "workspaces": workspaces.map {
         [
@@ -708,6 +733,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       border.configure(
         width: look.borderWidth, color: look.borderColor, normal: look.normalBorderColor)
       borderDefaultWidth = border.width
+      nativeSpacesEnabled = look.nativeSpaces
+      if !nativeSpacesEnabled {
+        nativeSpacesActive = false
+        lastSpaces = []
+      } else if !NativeSpaceReader.shared.available {
+        logMessage(
+          "nativeSpaces is enabled, but read-only SkyLight Spaces are unavailable: "
+            + (NativeSpaceReader.shared.unavailableReason ?? "unknown reason")
+            + "; virtual workspaces stay in use")
+      }
       pointer.setHover(look.focusFollowsMouse)
       configured = true
       updateKeyState()
@@ -725,6 +760,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       guard configured, !fullScreen, plan.epoch == currentEpoch, plan.generation == latestSent
       else { return }
       if dryRun {
+        if let target = plan.activateSpace {
+          logMessage("DRY-RUN ignored native Space switch display=\(target.display) space=\(target.space)")
+        }
         do {
           try PlanSafety.validate(plan, active: Set(lastSnapshot?.windows.map(\.wid) ?? []))
         } catch {
@@ -743,6 +781,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       rememberBorders(plan)
       let row = workspaces.isEmpty ? plan.workspace : workspaceRow(workspaces)
       setStatus(plan.status ?? "\(row) · \(plan.layout)")
+      if let target = plan.activateSpace { requestSpaceSwitch(target) }
       axBusySince = axBusySince ?? Date()
       axQueue.async { [weak self] in
         guard let self = self else { return }
@@ -1072,7 +1111,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let token = runToken
     axQueue.async { [weak self] in
       guard let self = self else { return }
-      let result = self.store.scan(apps: apps, displays: displays, generation: seq, epoch: ep)
+      let result = self.store.scan(
+        apps: apps, displays: displays, generation: seq, epoch: ep,
+        nativeSpaces: self.nativeSpacesEnabled)
       let prints = self.store.fingerprints()
       DispatchQueue.main.async {
         self.scanInFlight = false
@@ -1085,6 +1126,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.updateKeyState()
         self.lastStack = result.stack
         self.lastScanMetrics = result.metrics
+        self.nativeSpacesActive = result.nativeSpaces
+        if result.nativeSpaces {
+          if let spaces = result.spaces { self.lastSpaces = spaces }
+        } else {
+          self.lastSpaces = []
+        }
         self.traceFocus(result, displays: displays)
         if self.fullScreen {
           self.setStatus("Native full-screen; tiling suspended")
@@ -1095,7 +1142,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           }
           let snapshot = Snapshot(
             generation: seq, epoch: ep, screens: displays,
-            windows: result.windows, focused: result.focused, restore: restore)
+            windows: result.windows, focused: result.focused, restore: restore,
+            nativeSpaces: result.nativeSpaces, spaces: result.spaces)
           self.sendCheckpoint = false
           self.latestSent = seq
           self.lastSnapshot = snapshot
@@ -1137,13 +1185,113 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     latestSent = -1
     fullScreen = false
     borderPin = nil
+    scanWork?.cancel()
+    scanWork = nil
+    spaceSettleWork?.cancel()
     let ep = currentEpoch
     keyboard.setEnabled(false)
     pointer.setEnabled(false)
+    // Keep WM-owned hides intact across native Space switches: the engine's
+    // carryWorlds preserves workspace membership across epochs, whereas
+    // restoreAll() would unminimize hidden workspaces onto the old Space and
+    // drop their ownership before the user returns.
     axQueue.async { [weak self] in
-      self?.store.restoreAll()
       self?.store.invalidate(epoch: ep)
-      DispatchQueue.main.async { self?.scheduleScan() }
+      DispatchQueue.main.async {
+        guard let self = self, self.running, self.currentEpoch == ep else { return }
+        let settle = DispatchWorkItem { [weak self] in
+          guard let self = self, self.running, self.currentEpoch == ep else { return }
+          self.spaceSettleWork = nil
+          self.scheduleScan()
+        }
+        self.spaceSettleWork = settle
+        // With exact Space IDs, wait only until the WindowServer reports the
+        // destination Space; membership, not the on-screen window list,
+        // decides what may be touched. Virtual workspaces still wait for
+        // CGWindowList to settle after the animation, as before.
+        if self.nativeSpacesActive {
+          self.waitForNativeSpaceChange(
+            epoch: ep, previous: self.lastSpaces, attempt: 0)
+        } else {
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: settle)
+        }
+      }
+    }
+  }
+  // Poll the WindowServer for the destination Space instead of sleeping for
+  // the animation's duration. Bounded to ~0.34s, then scan anyway.
+  private func waitForNativeSpaceChange(
+    epoch: Int, previous: [NativeSpaceDisplay], attempt: Int
+  ) {
+    guard running, currentEpoch == epoch else { return }
+    let delay: TimeInterval = attempt == 0 ? 0.04 : 0.03
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+      guard let self = self, self.running, self.currentEpoch == epoch else { return }
+      let now = NativeSpaceReader.shared.displaySpaces() ?? []
+      let changed = now.isEmpty
+        || activeNativeSpaceIDs(now) != activeNativeSpaceIDs(previous)
+      if changed || attempt >= 10 {
+        self.spaceSettleWork = nil
+        self.scheduleScan()
+      } else {
+        self.waitForNativeSpaceChange(
+          epoch: epoch, previous: previous, attempt: attempt + 1)
+      }
+    }
+  }
+  // Read-only CGS cannot select a Space, so forward the request as the
+  // user's own Mission Control shortcut. Option is often still held when the
+  // plan arrives, so the key is posted shortly after the modifier stroke
+  // ends. One request per target per 0.9s, and a failed switch is logged.
+  private func requestSpaceSwitch(_ target: SpaceSwitch) {
+    guard !dryRun, nativeSpacesActive else { return }
+    let now = Date()
+    if let last = lastSpaceSwitch, last.space == target.space,
+      now.timeIntervalSince(last.at) < 0.9
+    { return }
+    let displays = lastSpaces.isEmpty
+      ? (NativeSpaceReader.shared.displaySpaces() ?? []) : lastSpaces
+    guard let display = displays.first(where: { $0.display == target.display }) else {
+      logMessage("Native Space switch: display \(target.display) is no longer known")
+      return
+    }
+    guard let index = nativeSpaceSwitchIndex(target: target.space, display: display) else {
+      logMessage("Native Space switch: no Mission Control shortcut for Space \(target.space)")
+      return
+    }
+    if display.current == target.space { return }
+    lastSpaceSwitch = (target.space, now)
+    logMessage(
+      "Native Space switch: display \(target.display) Space \(target.space) via Control-\(index)")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+      guard let self = self, self.running,
+        self.lastSpaceSwitch?.space == target.space
+      else { return }
+      if NativeSpaceReader.shared.currentSpace(display: target.display) == target.space { return }
+      postControlNumber(index)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+        guard let self = self, self.running else { return }
+        if let current = NativeSpaceReader.shared.currentSpace(display: target.display),
+          current != target.space
+        {
+          logMessage(
+            "Native Space switch did not happen; enable Mission Control shortcuts "
+              + "or switch Spaces natively")
+        }
+      }
+    }
+  }
+  private func postControlNumber(_ number: Int) {
+    guard (1...9).contains(number),
+      let ascii = Character(String(number)).asciiValue,
+      let code = keyCodeForSym[Int(ascii)]
+    else { return }
+    let source = CGEventSource(stateID: .hidSystemState)
+    for down in [true, false] {
+      guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+      else { continue }
+      event.flags = .maskControl
+      event.post(tap: .cghidEventTap)
     }
   }
   private func pause(reason: String) {
@@ -1151,6 +1299,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     running = false
     scanWork?.cancel()
     scanWork = nil
+    spaceSettleWork?.cancel()
+    spaceSettleWork = nil
     scanAgain = false
     resetPointerCoalescer()
     borderPin = nil
@@ -1369,6 +1519,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     running = false
     poll?.invalidate()
     scanWork?.cancel()
+    spaceSettleWork?.cancel()
+    flushPendingSession()
     if let compiler = compiler, compiler.isRunning { compiler.terminate() }
     self.compiler = nil
     recompiling = false
@@ -1390,7 +1542,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
   private func persistSession(_ checkpoint: JSONValue, prints: [WindowPrint]) {
     let file = SessionFile(checkpoint: checkpoint, prints: prints)
-    do { try writePrivate(try JSONEncoder().encode(file), to: Paths.session) } catch {
+    guard let data = try? JSONEncoder().encode(file) else { return }
+    if data == lastPersistedSessionData || data == pendingSessionData { return }
+    pendingSessionData = data
+    if sessionPersistWork != nil { return }
+    let work = DispatchWorkItem { [weak self] in
+      self?.flushPendingSession()
+    }
+    sessionPersistWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+  }
+  private func flushPendingSession() {
+    sessionPersistWork?.cancel()
+    sessionPersistWork = nil
+    guard let data = pendingSessionData else { return }
+    pendingSessionData = nil
+    guard data != lastPersistedSessionData else { return }
+    do {
+      try writePrivate(data, to: Paths.session)
+      lastPersistedSessionData = data
+    } catch {
       logMessage("Session write failed: \(error)")
     }
   }
@@ -1416,10 +1587,9 @@ struct XMonadMacMain {
     umask(0o077)
     signal(SIGPIPE, SIG_IGN)
     let args = CommandLine.arguments
-    do { try Paths.prepare() } catch {
-      fputs("\(error)\n", stderr)
-      exit(1)
-    }
+    // Validation reads only the JSON on the command line. It must work in a
+    // build sandbox or on a read-only account where the helper's support
+    // directory cannot be created; every other mode prepares it below.
     if let i = args.firstIndex(of: "--validate-config"), i + 1 < args.count {
       do {
         let data = try Data(contentsOf: URL(fileURLWithPath: args[i + 1]))
@@ -1440,6 +1610,12 @@ struct XMonadMacMain {
         fputs("Configuration: \(error)\n", stderr)
         exit(1)
       }
+    }
+    // Diagnostics and recovery reports are read-only and should still work
+    // on a read-only account or in a build sandbox. A writable mode prepares
+    // again in applicationDidFinishLaunching, where failure is fatal.
+    do { try Paths.prepare() } catch {
+      fputs("Warning: \(error)\n", stderr)
     }
     if args.contains("--self-test") {
       let report = runAXSelfTest()
@@ -1469,6 +1645,14 @@ struct XMonadMacMain {
         "journalQuarantine": report.quarantine as Any? ?? NSNull(),
         "config": Paths.config.path,
         "log": Paths.log.path, "status": Paths.status.path,
+        "nativeSpaces": [
+          "available": NativeSpaceReader.shared.available,
+          "reason": NativeSpaceReader.shared.unavailableReason as Any? ?? NSNull(),
+          "displays": (NativeSpaceReader.shared.displaySpaces() ?? []).map { d in
+            ["display": d.display, "current": d.current,
+             "spaces": d.spaces.filter { $0.type == 0 }.map(\.id)] as [String: Any]
+          },
+        ],
       ]
       let data = try! JSONSerialization.data(
         withJSONObject: info, options: [.prettyPrinted, .sortedKeys])

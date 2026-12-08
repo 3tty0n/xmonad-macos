@@ -7,7 +7,10 @@ xmonad.hs → Haskell engine ⇄ NDJSON ⇄ signed Swift helper → macOS window
 - **Haskell:** `StackSet`, layouts, messages, hooks and configuration.
 - **Swift:** public AX, AppKit and event taps. AX mutations run on a serial
   queue, never on the event-tap thread.
-- No XQuartz, X11 proxy, private CGS/SLS APIs or Dock injection.
+- No XQuartz, X11 proxy, Dock injection or SIP changes. The default helper
+  uses public AX/AppKit/CG APIs only. An opt-in `nativeSpaces` mode loads
+  three read-only SkyLight symbols at runtime (see [SPACES.md](SPACES.md));
+  it is off by default and falls back to virtual workspaces when unavailable.
 
 ## Windows and workspaces
 
@@ -16,13 +19,28 @@ uses AX elements and public fingerprints; process identity includes launch time.
 Admission uses AX roles/capabilities and conservative public PID/frame matching.
 Chrome's missing CG metadata and Emacs's AX roles have explicit handling.
 
-Workspaces are **xmonad tags, not macOS Spaces**. Hidden windows are parked
-off-screen and then minimized, so the window server stops painting their
-parked corner into the current Space and Mission Control does not render
+Workspaces are **xmonad tags, not macOS Spaces** by default. Hidden windows
+are parked off-screen and then minimized, so the window server stops painting
+their parked corner into the current Space and Mission Control does not render
 them; apps that refuse that (Finder) are only minimized. `Full` hides
 nothing. Dialogs and windows of accessory (`LSUIElement`) apps float; sheets,
 popovers, hidden apps and user-minimized windows are left alone. Native
 full-screen suspends tiling.
+
+### Native Spaces (opt-in)
+
+With `nativeSpaces = True` the helper additionally reports, read-only, the
+Mission Control Spaces of each display and the Space of each window. Policy
+binds each stable Space ID to a workspace tag and shows the bound workspace on
+the display whose Space is active. A window on an inactive Space is retained
+but never parked, minimized, placed or focused: switching a native Space only
+changes which workspace is on screen, so there is no restore animation. A plan
+that asks for a Space the display is not showing carries `activateSpace`; the
+helper forwards Control-`1`…`9` because read-only CGS cannot select a Space.
+`M-S-<n>` cannot move a window across native Spaces and is corrected and
+logged. The mode uses runtime-loaded private read-only symbols; if they are
+missing, the helper says so and virtual workspaces continue. See
+[SPACES.md](SPACES.md).
 
 A mod-drag floats a window the way upstream does, on motion: a mod-click
 that never moves only focuses, so a full-screen window is not left behind

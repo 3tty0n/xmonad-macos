@@ -8,11 +8,13 @@ Haskell rejects lines over 1 MiB.
 Engine first:
 
 ```json
-{"type":"configure","protocol":1,"keys":[{"mask":8,"sym":106}],"mouseMask":8,"mouse":[{"mask":8,"button":1,"action":"move"},{"mask":8,"button":3,"action":"resize"}],"borderWidth":1,"borderColor":"#ff0000","normalBorderColor":"#dddddd","focusFollowsMouse":true}
+{"type":"configure","protocol":1,"keys":[{"mask":8,"sym":106}],"mouseMask":8,"mouse":[{"mask":8,"button":1,"action":"move"},{"mask":8,"button":3,"action":"resize"}],"borderWidth":1,"borderColor":"#ff0000","normalBorderColor":"#dddddd","focusFollowsMouse":true,"nativeSpaces":false}
 ```
 
 `mask`: Shift=1, Control=4, Option=8, Command=64. `sym` is a keysym mapped
 to a physical key. Mask 0 is rejected. `borderWidth` 0 turns overlays off.
+`nativeSpaces` (default false) asks for the opt-in read-only Mission Control
+Spaces integration. An older helper ignores it and keeps virtual workspaces.
 
 ## Helper → engine
 
@@ -22,7 +24,7 @@ to a physical key. Mask 0 is rejected. `borderWidth` 0 turns overlays off.
 focus request observed, taken over, or expired. Snapshot:
 
 ```json
-{"type":"snapshot","generation":3,"epoch":1,"screens":[{"display":10,"usable":{"x":0,"y":24,"width":1600,"height":1000}}],"windows":[{"wid":1,"pid":123,"app":"Terminal","bundle":"com.apple.Terminal","titleText":"shell","onDisplay":10,"frame":{"x":0,"y":24,"width":800,"height":1000},"minimized":false,"ownedHidden":false,"subrole":"AXStandardWindow"}],"focused":1,"restore":null}
+{"type":"snapshot","generation":3,"epoch":1,"screens":[{"display":10,"usable":{"x":0,"y":24,"width":1600,"height":1000}}],"windows":[{"wid":1,"pid":123,"app":"Terminal","bundle":"com.apple.Terminal","titleText":"shell","onDisplay":10,"frame":{"x":0,"y":24,"width":800,"height":1000},"minimized":false,"ownedHidden":false,"subrole":"AXStandardWindow","space":900,"cgWindowID":41749}],"focused":1,"restore":null,"nativeSpaces":true,"spaces":[{"display":10,"current":901,"spaces":[{"id":900,"type":0},{"id":901,"type":0}]}]}
 ```
 
 `ownedHidden` is true for windows this WM parked or minimized, so their
@@ -30,6 +32,15 @@ focus request observed, taken over, or expired. Snapshot:
 `accessory` flag (default false) marks a window of an `LSUIElement` app: policy
 floats it, and a newly admitted one carries a focus action because such an app
 has no ordinary activation path.
+
+`nativeSpaces` (absent/false: virtual workspaces) says the helper has the
+read-only Spaces integration enabled. `spaces` is the Mission Control world:
+each display, its `current` Space and its ordered `spaces` with `type` (0 is an
+ordinary user Space; others, such as fullscreen, are not bound). It is absent
+when this generation's read failed, in which case policy keeps the last good
+world. Per-window `space` is the chosen Space ID (nil/absent when unknown) and
+`cgWindowID` is diagnostic exact identity used to match the public
+CGWindowList. Older engines ignore these fields.
 
 ```json
 {"type":"key","mask":8,"sym":106}
@@ -69,9 +80,18 @@ ignore it; older engines omit it and nothing is lifted.
 `status`, when present, is the text a logHook rendered for the menu bar
 icon's tooltip (`macMenuBarPP`); otherwise the helper builds a workspace row.
 
+`activateSpace` (`{"display":10,"space":901}`), when present, asks the helper
+to select that native Space by forwarding the Mission Control shortcut
+(Control-`1`…`9`). It appears only in opt-in `nativeSpaces` sessions, when the
+workspace in view is bound to a Space the display is not showing. Read-only
+CGS cannot switch Spaces; the helper debounces the request and logs a failure
+if the Space does not change. Older helpers ignore it.
+
 `checkpoint` is stored by the helper and returned in `restore`.
 `savedExtensions` contains persistent (type, `show`) pairs; absent means no
-extensible state. Helper restarts remap handles using public fingerprints.
+extensible state. In native-Spaces mode it also carries
+`savedSpaceBindings` (Space ID -> workspace tag); older engines ignore it.
+Helper restarts remap handles using public fingerprints.
 
 ## Control
 

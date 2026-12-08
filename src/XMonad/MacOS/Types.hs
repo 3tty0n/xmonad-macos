@@ -10,6 +10,9 @@ import GHC.Generics (Generic)
 
 -- Logical AX handle, NOT an XID or CGWindowID. Valid for one bridge session.
 type Window = Word64
+-- A native Mission Control Space ID, read through read-only SkyLight symbols.
+-- Valid for one login session; not stable across a reboot.
+type SpaceId = Word64
 type WorkspaceId = String
 type ScreenId = Int
 type KeyMask = Int
@@ -37,6 +40,32 @@ data DisplayInfo = DisplayInfo { display :: !Int, usable :: !Rectangle }
   deriving (Show, Eq, Generic)
 instance FromJSON DisplayInfo
 instance ToJSON DisplayInfo
+
+-- One native Space. type 0 is an ordinary user Space; a fullscreen Space has
+-- its own type and is not bound to an xmonad workspace.
+data SpaceInfo = SpaceInfo
+  { spaceId :: !SpaceId
+  , spaceType :: !Int
+  } deriving (Show, Eq, Read, Generic)
+instance ToJSON SpaceInfo where
+  toJSON s = object ["id" .= spaceId s, "type" .= spaceType s]
+instance FromJSON SpaceInfo where
+  parseJSON = withObject "SpaceInfo" $ \o ->
+    SpaceInfo <$> o .: "id" <*> o .:? "type" .!= 0
+
+-- The Mission Control Spaces of one display, in Mission Control order.
+data DisplaySpaces = DisplaySpaces
+  { spaceDisplay :: !Int
+  , spaceCurrent :: !SpaceId
+  , spaceList :: [SpaceInfo]
+  } deriving (Show, Eq, Read, Generic)
+instance ToJSON DisplaySpaces where
+  toJSON d = object
+    ["display" .= spaceDisplay d, "current" .= spaceCurrent d, "spaces" .= spaceList d]
+instance FromJSON DisplaySpaces where
+  parseJSON = withObject "DisplaySpaces" $ \o ->
+    DisplaySpaces <$> o .: "display" <*> o .: "current" <*> o .: "spaces"
+
 data WindowInfo = WindowInfo
   { wid :: !Window, pid :: !Int, app :: !String, bundle :: !String
   , titleText :: !String, onDisplay :: !Int, frame :: !Rectangle
@@ -48,13 +77,19 @@ data WindowInfo = WindowInfo
   -- has no Dock icon or app-switcher entry, so a newly shown window has no
   -- ordinary activation path; policy floats it and requests focus itself.
   , accessoryApp :: !Bool
+  -- The native Space the helper observed this window on. Nothing when the
+  -- helper is not in opt-in native-Spaces mode, or the read was uncertain.
+  , windowSpace :: Maybe SpaceId
+  -- Diagnostic identity from _AXUIElementGetWindow; never policy.
+  , windowCGID :: Maybe Int
   } deriving (Show, Eq, Generic)
 instance ToJSON WindowInfo where
   toJSON w = object
     [ "wid" .= wid w, "pid" .= pid w, "app" .= app w, "bundle" .= bundle w
     , "titleText" .= titleText w, "onDisplay" .= onDisplay w, "frame" .= frame w
     , "minimized" .= minimized w, "ownedHidden" .= ownedHidden w
-    , "subrole" .= subroleText w, "accessory" .= accessoryApp w ]
+    , "subrole" .= subroleText w, "accessory" .= accessoryApp w
+    , "space" .= windowSpace w, "cgWindowID" .= windowCGID w ]
 instance FromJSON WindowInfo where
   parseJSON = withObject "WindowInfo" $ \o -> WindowInfo
     <$> o .: "wid" <*> o .: "pid" <*> o .: "app" <*> o .: "bundle"
@@ -62,6 +97,8 @@ instance FromJSON WindowInfo where
     <*> o .: "minimized" <*> o .: "ownedHidden"
     <*> o .:? "subrole" .!= "AXStandardWindow"
     <*> o .:? "accessory" .!= False
+    <*> o .:? "space"
+    <*> o .:? "cgWindowID"
 
 -- AX subroles the helper manages as floating popups; mirrors the helper's
 -- isManagedPopupSubrole. Sheets and unknown subroles stay unmanaged.

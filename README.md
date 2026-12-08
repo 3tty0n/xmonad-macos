@@ -12,9 +12,11 @@ Haskell and drives a signed Swift helper that moves the windows.
 > [!IMPORTANT]
 > It is a subset, not a drop-in replacement. See [Compatibility](docs/COMPATIBILITY.md).
 >
-> Workspaces are **virtual** (xmonad tags such as `1`…`9` / `0`). They are
-> not macOS Mission Control Desktops / Spaces. This port cannot move another
-> app's window between native Spaces, so it pages windows itself.
+> Workspaces are **virtual** (xmonad tags such as `1`…`9` / `0`) by default.
+> They are not macOS Mission Control Desktops / Spaces. This port cannot move
+> another app's window between native Spaces, so it pages windows itself.
+> An opt-in `nativeSpaces = True` mode maps native Spaces to workspaces
+> one-to-one (see [Native Spaces](#native-spaces-opt-in)); it stays read-only.
 
 ## Screenshots
 
@@ -136,12 +138,30 @@ and floating panels are floated automatically.
 ## Virtual workspaces
 
 `M-1`…`M-0` switch XMonadMac workspaces. Switching a Desktop in Mission
-Control is a different, native Space and is not how this port hides windows.
+Control is a different, native Space and is not how this port hides windows
+unless the opt-in mode below is on.
 
 Windows on other virtual workspaces are parked off-screen and then
 minimized, so they stay out of Mission Control; while hidden they show in
 the Dock like any minimized window. An app that refuses that (Finder) is
 minimized only. `xmonad recover` puts every WM-hidden window back.
+
+### Native Spaces (opt-in)
+
+Set `nativeSpaces = True`, then recompile and restart with a matching helper:
+
+```haskell
+main = xmonad $ def { nativeSpaces = True }
+```
+
+Each display's native Mission Control Spaces are bound one-to-one to your
+workspace tags. Switching a native Space shows the bound workspace instead of
+unminimizing anything, so windows on other Spaces are left where macOS put
+them. `M-1`…`M-9` asks the helper to forward the corresponding Mission Control
+shortcut; `M-S-n` cannot move a window between native Spaces (read-only mode)
+and is corrected with a log entry. The mode needs a helper with read-only
+SkyLight support; if that is unavailable it logs and keeps the virtual
+workspaces above. See [Spaces design](docs/SPACES.md).
 
 ## Commands
 
@@ -178,6 +198,7 @@ Rebuilding an ad-hoc signed app asks for Accessibility again. Once:
 - [Design](docs/DESIGN.md) — policy vs helper
 - [Compatibility](docs/COMPATIBILITY.md) — xmonad API subset
 - [Protocol](docs/PROTOCOL.md) — NDJSON
+- [Spaces](docs/SPACES.md) — native Mission Control coexistence
 - [Testing](docs/TESTING.md) — checks and manual matrix
 - [Upstream](docs/UPSTREAM.md) — attribution
 

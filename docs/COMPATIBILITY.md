@@ -2,7 +2,9 @@
 
 Unsupported APIs fail to compile; they are not silent no-ops.
 
-Workspaces are **virtual xmonad tags**, not macOS Spaces.
+Workspaces are **virtual xmonad tags** by default, not macOS Spaces. The
+opt-in `nativeSpaces = True` mode binds each native Space to one workspace;
+see [SPACES.md](SPACES.md).
 
 ## Core
 
@@ -117,6 +119,7 @@ it. Floats of other apps can be covered by a tiled window.
 | `mod1Mask` / `mod4Mask` | Option / Command |
 | `mouseBindings` | `move` / `resize` / `raise` |
 | Multi-screen | One virtual workspace per display; hotplug by display ID |
+| `nativeSpaces` | Opt-in read-only native Mission Control Spaces: one Space ↔ one workspace, active-Space follow, no minimize on Space switches; `M-S-n` across Spaces is corrected and logged; requires a matching helper |
 | Borders / `focusFollowsMouse` | Overlay; on by default |
 | Native tabs, Stage Manager, Spaces | Not implemented |
 

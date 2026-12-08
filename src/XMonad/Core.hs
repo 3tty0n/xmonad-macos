@@ -21,6 +21,7 @@ import Data.Monoid (Endo(..), All(..))
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Maybe (isJust)
+import Data.Time.Clock (UTCTime)
 import System.IO (hPutStrLn, stderr)
 
 type WindowSet = W.StackSet WorkspaceId (Layout Window) Window ScreenId ScreenDetail
@@ -63,6 +64,11 @@ data XConfig l = XConfig
   , normalBorderColor :: String
   , focusFollowsMouse :: Bool
   , mouseBindings :: XConfig Layout -> M.Map (KeyMask, Button) MouseAction
+  -- Opt-in read-only native Mission Control Spaces integration. The helper
+  -- maps AX windows to CGWindowIDs and Space IDs with private SkyLight
+  -- symbols; when this is False (the default) virtual workspaces keep the
+  -- public-API-only contract documented in docs/DESIGN.md.
+  , nativeSpaces :: Bool
   }
 data XConf = XConf { config :: XConfig Layout }
 
@@ -105,6 +111,18 @@ data XState = XState
   -- Text a logHook asked the menu bar to show in this pass; Nothing keeps the
   -- helper's own workspace row.
   , menuBarText :: Maybe String
+  -- The helper is running the opt-in native-Space integration for this
+  -- session, so policy maps windows to spaces instead of parking them.
+  , nativeSpacesOn :: Bool
+  -- The last good native-Space observation. A failed read keeps this rather
+  -- than silently reverting to minimization.
+  , nativeSpaceWorld :: Maybe [DisplaySpaces]
+  -- Native Space ID -> workspace tag. Stable for the life of a Space; a new
+  -- Space gets the next free configured tag or a generated _space_ tag.
+  , spaceBindings :: M.Map SpaceId WorkspaceId
+  -- Spaces a plan asked the helper to select, with the wall-clock instant the
+  -- request stops suppressing the active-Space follow.
+  , spaceSwitchPending :: M.Map SpaceId UTCTime
   }
 -- Upstream's extensible state, as used by XMonad.Util.ExtensibleState.
 class Typeable a => ExtensionClass a where

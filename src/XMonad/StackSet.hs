@@ -9,7 +9,7 @@ module XMonad.StackSet
   , currentTag, peek, index, integrate, integrate', differentiate
   , focusUp, focusDown, focusUp', focusDown', focusMaster, focusWindow
   , tagMember, renameTag, ensureTags, member, findTag, mapWorkspace, mapLayout
-  , insertUp, delete, delete', filter, swapUp, swapDown, swapUp', swapDown'
+  , insertUp, insertUpIn, delete, delete', filter, swapUp, swapDown, swapUp', swapDown'
   , reverseStack, swapMaster, shiftMaster
   , modify, modify', float, sink, shift, shiftWin, abort
   ) where
@@ -203,6 +203,25 @@ insertUp :: Eq a => a -> StackSet i l a s sd -> StackSet i l a s sd
 insertUp a s | member a s = s
              | otherwise = modify (Just $ Stack a [] [])
                  (\(Stack t l r) -> Just $ Stack a l (t:r)) s
+
+-- Add a window to one named workspace without changing which workspace is
+-- focused. Native-Space policy admits a window onto the workspace bound to
+-- its Space even when that workspace is not on the current screen.
+insertUpIn :: (Eq a, Eq i) => i -> a -> StackSet i l a s sd -> StackSet i l a s sd
+insertUpIn t a s
+  | member a s = s
+  | t == currentTag s = insertUp a s
+  | otherwise = s {visible = map upd (visible s), hidden = map updHidden (hidden s)}
+  where
+    ins ms = Just $ maybe (Stack a [] [])
+      (\st -> Stack a (up st) (focus st : down st)) ms
+    upd sc
+      | tag (workspace sc) == t =
+          sc {workspace = (workspace sc) {stack = ins (stack (workspace sc))}}
+      | otherwise = sc
+    updHidden w
+      | tag w == t = w {stack = ins (stack w)}
+      | otherwise = w
 delete :: Ord a => a -> StackSet i l a s sd -> StackSet i l a s sd
 delete w = sink w . delete' w
 

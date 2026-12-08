@@ -44,6 +44,51 @@ struct DisplayInfo: Codable, Equatable {
   var display: Int
   var usable: Rect
 }
+// One native Mission Control Space. type 0 is an ordinary user Space; a
+// fullscreen Space has its own type and is not bound to a workspace. These
+// types are shared with the portable wire tests; the SkyLight reader that
+// produces them is compiled only for macOS.
+struct NativeSpaceInfo: Codable, Equatable {
+  var id: UInt64
+  var type: Int
+}
+struct NativeSpaceDisplay: Codable, Equatable {
+  var display: Int
+  var current: UInt64
+  var spaces: [NativeSpaceInfo]
+}
+func normalNativeSpaces(_ display: NativeSpaceDisplay) -> [NativeSpaceInfo] {
+  display.spaces.filter { $0.type == 0 }
+}
+func activeNativeSpaceIDs(_ displays: [NativeSpaceDisplay]) -> Set<UInt64> {
+  Set(displays.map(\.current))
+}
+// A window can be on more than one Space (the menu bar is). Prefer the active
+// Space so the chosen ID is the one policy is looking at, then an ordinary
+// user Space, then whatever the WindowServer reported.
+func chooseNativeSpace(_ ids: [UInt64], active: Set<UInt64>, normal: Set<UInt64>) -> UInt64? {
+  ids.first(where: active.contains) ?? ids.first(where: normal.contains) ?? ids.first
+}
+// Mission Control's default Ctrl+1..9 shortcuts; the helper forwards a switch
+// it cannot perform read-only. Only the first nine ordinary Spaces have one.
+func nativeSpaceSwitchIndex(target: UInt64, display: NativeSpaceDisplay) -> Int? {
+  guard let index = normalNativeSpaces(display).firstIndex(where: { $0.id == target }),
+    index < 9
+  else { return nil }
+  return index + 1
+}
+// Bind Spaces in the same order the displays are laid out (primary first),
+// so the first configuration session maps Space 1 to workspace 1 on the main
+// screen regardless of the WindowServer's dictionary order.
+func orderNativeSpaces(_ spaces: [NativeSpaceDisplay],
+                       displays: [DisplayInfo]) -> [NativeSpaceDisplay] {
+  let rank = Dictionary(uniqueKeysWithValues: displays.enumerated().map { ($1.display, $0) })
+  return spaces.enumerated().sorted { a, b in
+    let ra = rank[a.element.display] ?? Int.max
+    let rb = rank[b.element.display] ?? Int.max
+    return ra == rb ? a.offset < b.offset : ra < rb
+  }.map(\.element)
+}
 struct WindowInfo: Codable, Equatable {
   var wid: UInt64, pid: Int32
   var app: String, bundle: String, titleText: String
@@ -56,6 +101,11 @@ struct WindowInfo: Codable, Equatable {
   // window has no Dock icon or app-switcher entry, so policy floats it and
   // brings a newly shown one forward itself.
   var accessory: Bool = false
+  // Native-Space identity. Both are nil unless the helper is in the opt-in
+  // read-only Spaces mode; older engines ignore them. The Space is a policy
+  // input, the CGWindowID is diagnostic identity for exact matching.
+  var space: UInt64? = nil
+  var cgWindowID: UInt32? = nil
 }
 // Dialogs and floating panels the helper will manage as windows. Sheets and
 // unknown subroles stay unmanaged: a sheet is tied to its parent.
@@ -82,6 +132,13 @@ func cgOnScreenEvidence(querySucceeded: Bool, visible: Int, peers: Int,
                         omitsMetadata: Bool) -> Bool? {
   guard querySucceeded else { return nil }
   return (visible > 0 && visible >= peers) || (visible == 0 && omitsMetadata && peers <= 1)
+}
+// When same-PID/same-frame peers span native Spaces (visible > 0 && visible < peers),
+// a single peer confirmed as the system's focused window is unambiguously on the
+// active Space. Its non-focused peers remain excluded conservatively.
+func resolvesSameFrameAmbiguity(focused: Bool, uniqueFocusedInPeerGroup: Bool,
+                                visible: Int, peers: Int) -> Bool {
+  focused && uniqueFocusedInPeerGroup && visible > 0 && peers > 1
 }
 // Monotonic seconds, supplied by the caller (and fake clocks in tests).
 // Negative evidence accrues only between successful negative observations.
@@ -184,7 +241,8 @@ func windowVisibilityDecision(known: Bool, owned: Bool, orphaned: Bool,
                               readsReady: Bool, hiddenGrace: VisibilityGrace,
                               screenGrace: VisibilityGrace, now: Double,
                               ambiguous: Bool = false,
-                              unresponsive: Bool = false) -> VisibilityDecision {
+                              unresponsive: Bool = false,
+                              onActiveSpace: Bool? = nil) -> VisibilityDecision {
   if minimized && !owned {
     return VisibilityDecision(retained: false, actionable: false, reason: "user-minimized")
   }
@@ -197,6 +255,27 @@ func windowVisibilityDecision(known: Bool, owned: Bool, orphaned: Bool,
     return VisibilityDecision(
       retained: retained, actionable: false,
       reason: retained ? "ax-unresponsive" : "app-hidden")
+  }
+  // Exact native-Space membership settles what the public CG evidence can
+  // only guess at. A window on another Space is invisible because of that
+  // Space, not because it closed or was parked: retain it, never hide or
+  // minimize it, and never mutate it until its Space is on screen again.
+  if let onActiveSpace = onActiveSpace {
+    let hiddenOK = hidden == false
+    if !onActiveSpace {
+      let retained = hidden != true && (known || readsReady)
+      return VisibilityDecision(
+        retained: retained, actionable: false,
+        reason: retained ? "native-space-inactive" : "app-hidden")
+    }
+    let retained = (hiddenOK || (known && hiddenGrace.retainsKnown(at: now)))
+      && (known || readsReady)
+    let actionable = retained && hiddenOK && readsReady && !minimized
+      && !orphaned && !ambiguous
+    let reason = !hiddenOK ? (hidden == nil ? "app-query-unknown" : "app-hidden")
+      : !readsReady ? "ax-query-unknown"
+      : ambiguous ? "same-pid-frame-ambiguity" : "native-space-visible"
+    return VisibilityDecision(retained: retained, actionable: actionable, reason: reason)
   }
   let hiddenOK = hidden == false
   let visibleOK = onScreen == true
@@ -265,20 +344,69 @@ func accessoryAppIsManaged(bundle: String, hasOnScreenWindow: Bool, known: Bool)
 struct TabCandidate: Equatable {
   var frame: Rect?
   var hasTabGroup: Bool
+  var isFocused: Bool = false
+  var isMain: Bool = false
+  var isTracked: Bool = false
 }
 func tabSiblingIndices(_ windows: [TabCandidate]) -> Set<Int> {
-  let containers = windows.indices.filter { windows[$0].hasTabGroup }
-  guard !containers.isEmpty else { return [] }
+  let rawContainers = windows.indices.filter { windows[$0].hasTabGroup }
+  guard !rawContainers.isEmpty else { return [] }
+  // Some apps (e.g. Ghostty / newer AppKit tab groups) expose an AXTabGroup on
+  // multiple tabs at the same frame. Pick one canonical container per frame
+  // cluster (preferring focused, then main, then already-tracked, then frontmost)
+  // so sibling tabs at that frame are excluded instead of tripping ambiguity.
+  var containers: [Int] = []
+  for index in rawContainers {
+    guard let frame = windows[index].frame else {
+      containers.append(index)
+      continue
+    }
+    if let existingPos = containers.firstIndex(where: { c in
+      guard let cf = windows[c].frame else { return false }
+      return frame.near(cf, tolerance: 4)
+    }) {
+      let existing = containers[existingPos]
+      let a = windows[index]
+      let b = windows[existing]
+      let rankA = (a.isFocused ? 4 : 0) + (a.isMain ? 2 : 0) + (a.isTracked ? 1 : 0)
+      let rankB = (b.isFocused ? 4 : 0) + (b.isMain ? 2 : 0) + (b.isTracked ? 1 : 0)
+      if rankA > rankB { containers[existingPos] = index }
+    } else {
+      containers.append(index)
+    }
+  }
+  let containerSet = Set(containers)
   var siblings = Set<Int>()
-  for index in windows.indices where !containers.contains(index) {
+  for index in windows.indices where !containerSet.contains(index) {
     guard let frame = windows[index].frame else { continue }
     let sameFrame = containers.contains { container in
       guard let containerFrame = windows[container].frame else { return false }
-      return frame.near(containerFrame)
+      return frame.near(containerFrame, tolerance: 4)
     }
     if sameFrame { siblings.insert(index) }
   }
   return siblings
+}
+// Candidate existing record for in-place container rebinding when a native tab
+// group switches active tabs (or opens a new tab inside the same window).
+struct TabRebindCandidate: Equatable {
+  var wid: UInt64
+  var frame: Rect
+  var active: Bool
+  var replacedByTabSwitch: Bool
+}
+// When a tabbed container (hasTabGroup == true) appears at the same frame as
+// exactly one currently-active record of the same app that just became inactive
+// (either marked tabSibling or omitted from AXWindows), rebind that active wid
+// in place instead of spawning or reviving a second wid that causes a transient
+// split/re-tile.
+func tabContainerRebindWid(newFrame: Rect, hasTabGroup: Bool,
+                           candidates: [TabRebindCandidate]) -> UInt64? {
+  guard hasTabGroup else { return nil }
+  let matches = candidates.filter {
+    $0.active && $0.replacedByTabSwitch && cgMatchesAXFrame($0.frame, newFrame, originSlop: 36)
+  }
+  return matches.count == 1 ? matches[0].wid : nil
 }
 func windowRoleIsEligible(
   role: String, subrole: String, fullScreen: Bool,
@@ -393,6 +521,75 @@ func observedStack(_ cg: [(Int32, Rect)], windows: [WindowInfo]) -> [StackEntry]
   }
   return zip(owner, cg).map { StackEntry(wid: $0, frame: $1.1) }
 }
+// A window whose AX element has no private CGWindowID (an odd AX role, an
+// unusual app) can still be matched by the public PID + frame rules. This is
+// only a fallback: a unique loose match, or a unique exact match, is used;
+// anything ambiguous stays unidentified rather than being guessed.
+struct WindowIdentityCandidate: Equatable {
+  var wid: UInt64
+  var pid: Int32
+  var frame: Rect
+  var cgWindowID: UInt32?
+}
+struct CGWindowCandidate: Equatable {
+  var cgWindowID: UInt32
+  var pid: Int32
+  var frame: Rect
+}
+func matchMissingWindowIDs(_ windows: [WindowIdentityCandidate],
+                           cg: [CGWindowCandidate]) -> [UInt64: UInt32] {
+  var claimed = Set(windows.compactMap(\.cgWindowID))
+  var matched: [UInt64: UInt32] = [:]
+  for window in windows where window.cgWindowID == nil {
+    let candidates = cg.filter {
+      $0.pid == window.pid && !claimed.contains($0.cgWindowID)
+        && cgMatchesAXFrame(window.frame, $0.frame)
+    }
+    let exact = candidates.filter { window.frame.near($0.frame, tolerance: 8) }
+    let chosen: CGWindowCandidate?
+    if exact.count == 1 {
+      chosen = exact[0]
+    } else if candidates.count == 1 {
+      chosen = candidates[0]
+    } else {
+      chosen = nil
+    }
+    if let chosen = chosen {
+      matched[window.wid] = chosen.cgWindowID
+      claimed.insert(chosen.cgWindowID)
+    }
+  }
+  return matched
+}
+// The exact-window variant used in native-Spaces mode: CGWindowList carries
+// a window number, and _AXUIElementGetWindow maps an AX window to the same
+// number, so same-PID/same-frame windows on different Spaces cannot be
+// confused. Entries the exact pass cannot claim still fall back to the public
+// PID + frame rules.
+func observedStackWithIDs(_ cg: [(UInt32, Int32, Rect)],
+                          windows: [WindowInfo]) -> [StackEntry] {
+  var owner = [UInt64?](repeating: nil, count: cg.count)
+  var claimed = Set<UInt64>()
+  for (i, entry) in cg.enumerated() {
+    if let w = windows.first(where: {
+      $0.cgWindowID == entry.0 && $0.pid == entry.1 && !claimed.contains($0.wid)
+    }) {
+      owner[i] = w.wid
+      claimed.insert(w.wid)
+    }
+  }
+  let remainingCG = cg.enumerated().compactMap { i, entry in
+    owner[i] == nil ? (entry.1, entry.2) : nil
+  }
+  let remainingWindows = windows.filter { !claimed.contains($0.wid) }
+  let fallback = observedStack(remainingCG, windows: remainingWindows)
+  var next = 0
+  for i in cg.indices where owner[i] == nil {
+    owner[i] = fallback[next].wid
+    next += 1
+  }
+  return zip(owner, cg).map { StackEntry(wid: $0, frame: $1.2) }
+}
 // What covers a window: everything in front of it in the observed stack. A
 // managed window counts at the rectangle it is painted at now, which a plan
 // may have moved since the observation; one not painted (hidden, parked) is
@@ -484,6 +681,11 @@ struct Snapshot: Encodable {
   var generation: Int, epoch: Int, screens: [DisplayInfo], windows: [WindowInfo]
   var focused: UInt64?
   var restore: JSONValue?
+  // True while the helper runs the opt-in read-only native-Space integration.
+  var nativeSpaces: Bool = false
+  // Nil when this generation's read failed; policy keeps its last good world
+  // rather than falling back to minimization.
+  var spaces: [NativeSpaceDisplay]?
 }
 struct KeyBinding: Codable, Hashable {
   var mask: Int
@@ -502,6 +704,12 @@ struct BorderOverride: Codable {
 }
 struct WorkspaceInfo: Codable, Equatable {
   var tag: String, windows: Int, current: Bool, visible: Bool
+}
+// Read-only CGS cannot switch Spaces, so policy forwards the user's request
+// and the helper posts the configured Mission Control shortcut.
+struct SpaceSwitch: Codable, Equatable {
+  var display: Int
+  var space: UInt64
 }
 struct Plan: Decodable {
   var generation: Int, epoch: Int, frames: [Placement], hide: [UInt64]
@@ -522,6 +730,10 @@ struct Plan: Decodable {
   var screen: Int?
   var action: Int?
   var focusForMs: Int?
+  // Opt-in native Spaces: select this Space by forwarding the Mission
+  // Control shortcut. Absent from older engines and from virtual-workspace
+  // sessions, so nothing is forwarded.
+  var activateSpace: SpaceSwitch?
 }
 // xmobar-style row: every workspace that holds windows, plus the current one.
 // "[2]" is current, a bare tag has windows, so an empty desktop stays quiet.
@@ -580,6 +792,9 @@ struct Appearance {
   var normalBorderColor = "#dddddd"
   var focusFollowsMouse = false
   var mouse: [MouseBind] = []
+  // Opt-in read-only native-Space integration. The private SkyLight symbols
+  // are loaded only when this is true.
+  var nativeSpaces = false
 }
 enum PointerMode: String, Codable { case move, resize, raise }
 struct MouseBind: Codable, Equatable {
@@ -593,7 +808,7 @@ enum EngineMessage: Decodable {
   case movePointer(Rect, Rect)
   private enum CodingKeys: String, CodingKey {
     case type, `protocol`, keys, mouseMask, mouse, name, wid
-    case borderWidth, borderColor, normalBorderColor, focusFollowsMouse
+    case borderWidth, borderColor, normalBorderColor, focusFollowsMouse, nativeSpaces
     case mask, button, action, bounds, focus
   }
   init(from decoder: Decoder) throws {
@@ -607,7 +822,8 @@ enum EngineMessage: Decodable {
         normalBorderColor: try c.decodeIfPresent(String.self, forKey: .normalBorderColor)
           ?? "#dddddd",
         focusFollowsMouse: try c.decodeIfPresent(Bool.self, forKey: .focusFollowsMouse) ?? false,
-        mouse: mouse)
+        mouse: mouse,
+        nativeSpaces: try c.decodeIfPresent(Bool.self, forKey: .nativeSpaces) ?? false)
       self = .configure(
         try c.decode(Int.self, forKey: .protocol),
         try c.decode([KeyBinding].self, forKey: .keys),
@@ -656,6 +872,11 @@ struct PlanSafety {
     }
     if let focus = p.focus, !shown.contains(focus) {
       throw WireError.invalid("Focus target is hidden")
+    }
+    if let target = p.activateSpace,
+      target.display <= 0 || target.space == 0
+    {
+      throw WireError.invalid("Invalid native Space switch request")
     }
     // A width may name a window this plan does not place. A layout keeps
     // its hidden set across passes, so when a workspace empties it states

@@ -7,6 +7,9 @@ module XMonad.MacOS.Engine
   , workspaceSummary, retentionGenerations ) where
 import XMonad.Core
 import XMonad.MacOS.Protocol
+import XMonad.MacOS.Spaces (normalSpaceIds, activeSpaceIds, displaySpacesByDisplay,
+                            bindSpaces, tagForSpace, spaceForTag, desiredSpaces,
+                            assignScreenTags, screenOnDisplay)
 import XMonad.MacOS.CLI (handleCommand)
 import XMonad.Operations (broadcastMessage, windows, withWindowSet)
 import XMonad.ManageHook ((-->), doFloat, isAccessory)
@@ -18,9 +21,10 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy.Char8 as BL
 import Data.Aeson
 import Data.List (find, nub)
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, mapMaybe, isJust)
 import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_, when, unless, guard)
+import Data.Time.Clock (UTCTime, getCurrentTime, addUTCTime)
 import System.IO
 import System.Environment (getArgs)
 import GHC.Generics (Generic)
@@ -33,7 +37,9 @@ initialState c ds = XState
   , displayAffinity=M.fromList [(displayID (W.screenDetail sc), W.tag (W.workspace sc))
                                | sc <- W.screens ws]
   , borderOverrides=M.empty, keyGrab=Nothing
-  , commands=[], extensibleState=M.empty, menuBarText=Nothing }
+  , commands=[], extensibleState=M.empty, menuBarText=Nothing
+  , nativeSpacesOn=False, nativeSpaceWorld=Nothing
+  , spaceBindings=M.empty, spaceSwitchPending=M.empty }
   where
     ds' = if null ds then [DisplayInfo 0 (Rectangle 0 0 1 1)] else ds
     configured = nub (filter (not . null) $ workspaces c)
@@ -74,11 +80,11 @@ rescreenWith ds ws aff = (ws { W.current=cur, W.visible=filter ((/=W.screen cur)
     retained = mapMaybe retain ds
     retainedTags = map (W.tag . snd) retained
     pool = filter ((`notElem` retainedTags) . W.tag) allWS
-    assignments = fst $ foldl' assign ([],pool) ds
+    assignments = reverse . fst $ foldl' assign ([],pool) ds
     assign (acc,p) d = case lookup (display d) retained of
-      Just w -> (acc ++ [(d,w)],p)
+      Just w -> ((d,w):acc,p)
       Nothing -> case p of
-        w:rest -> (acc ++ [(d,w)],rest)
+        w:rest -> ((d,w):acc,rest)
         [] -> error "rescreen: impossible empty workspace pool"
     scrs = [W.Screen w n (SD (usable d) (display d)) | (n,(d,w)) <- zip [0..] assignments]
     wanted = displayID (W.screenDetail $ W.current ws)
@@ -101,11 +107,42 @@ reconcile :: Snapshot -> X ()
 reconcile snap = do
   c <- asks config
   previous <- get
+  now <- io getCurrentTime
   let restarted = snapEpoch snap /= epoch previous
       observed = observedWindows snap
-  adoptSnapshot snap c previous observed
+      -- The helper must support the mode and policy must have asked for it.
+      -- An older helper omits the flag, which keeps virtual workspaces.
+      native = nativeSpaces c && snapNativeSpaces snap
+      -- A failed or partial Space read keeps the previous world: reverting
+      -- to minimization for one generation would journal hides the user did
+      -- not ask for, and a missing display would freeze that display's
+      -- windows. A complete read replaces it.
+      completeWorld = case snapSpaces snap of
+        Just ds -> all (\d -> any ((== display d) . spaceDisplay) ds) (snapDisplays snap)
+        Nothing -> False
+      world = if native
+                then (if completeWorld then snapSpaces snap else Nothing)
+                     <|> nativeSpaceWorld previous
+                else Nothing
+      shownTags = M.fromList
+        [(displayID (W.screenDetail sc), W.tag (W.workspace sc))
+        | sc <- W.screens (windowset previous)]
+      bindings
+        | not native = M.empty
+        | otherwise = case snapSpaces snap of
+            Just ds | completeWorld ->
+              bindSpaces (workspaces c) shownTags (spaceBindings previous) ds
+            _ -> spaceBindings previous
+  when (nativeSpaces c && not (snapNativeSpaces snap) && generation previous < 0) $
+    trace "nativeSpaces is enabled, but this helper has no read-only Space support; using virtual workspaces"
+  adoptSnapshot snap c previous observed native world bindings now
   when (generation previous < 0) $ restoreSaved snap c observed
+  when native $ ensureSpaceTags c =<< gets spaceBindings
   unless restarted $ followFloatDrags previous observed
+  when native $ do
+    b <- gets spaceBindings
+    reconcileSpaceMembership b observed
+    followNativeSpaces b
   admitNewWindows c observed
   unless restarted $ announceChanges c previous observed
   -- A newly opened floating window taking native focus is user takeover.
@@ -121,8 +158,8 @@ reconcile snap = do
   followObservedFocus snap observed
   modify $ \s -> s {nativeFocus=snapFocused snap}
   unless restarted $ do
-    now <- gets windowset
-    announceRemovals previous now
+    now' <- gets windowset
+    announceRemovals previous now'
 
 -- Windows worth managing: everything the helper reported, minus the ones the
 -- user minimized. A window we hid stays, or its workspace would be forgotten.
@@ -139,8 +176,9 @@ retentionGenerations :: Int
 retentionGenerations = 3
 
 adoptSnapshot :: Snapshot -> XConfig Layout -> XState
-              -> M.Map Window WindowInfo -> X ()
-adoptSnapshot snap c previous observed = put base
+              -> M.Map Window WindowInfo -> Bool -> Maybe [DisplaySpaces]
+              -> M.Map SpaceId WorkspaceId -> UTCTime -> X ()
+adoptSnapshot snap c previous observed native world bindings now = put base
   { windowset = surviving
   , windowInfo = observed
   , unconfirmed = pending
@@ -153,8 +191,15 @@ adoptSnapshot snap c previous observed = put base
   , displayAffinity = M.fromList affinity
   , commands = []
   , extensibleState = extensibleState previous
+  , nativeSpacesOn = native
+  , nativeSpaceWorld = world
+  , spaceBindings = bindings
+  , spaceSwitchPending = M.filterWithKey
+      (\sid until -> sid `S.notMember` active && until > now)
+      (spaceSwitchPending previous)
   }
   where
+    active = maybe S.empty activeSpaceIds world
     restarted = snapEpoch snap /= epoch previous
     base | restarted =
              carryWorlds previous (initialState c (snapDisplays snap))
@@ -210,6 +255,7 @@ restoreSaved snap c observed = whenJust (snapRestore snap) $ \saved -> do
     (Right restored,Right sv) -> put s
       {windowset=restored
       ,displayAffinity=M.fromList (savedDisplays sv)
+      ,spaceBindings=fromMaybe (spaceBindings s) (M.fromList <$> savedSpaceBindings sv)
       -- Read back lazily, by the first get of each type, as upstream does.
       ,extensibleState=M.union (extensibleState s) $
          M.fromList [(k,Left v) | (k,v) <- fromMaybe [] (savedExtensions sv)]}
@@ -240,11 +286,22 @@ admitNewWindows :: XConfig Layout -> M.Map Window WindowInfo -> X ()
 admitNewWindows c observed = forM_ (M.elems observed) $ \wi -> do
   s <- get
   let w = wid wi
+      native = nativeSpacesOn s
+      bound = tagForSpace (spaceBindings s) (windowSpace wi)
   unless (W.member w (windowset s) || S.member w (ignoredWindows s)) $ do
     let ws = windowset s
         here = W.currentTag ws
-        target = maybe here (W.tag . W.workspace) (screenFor wi ws)
-    put s {windowset=W.view here . W.insertUp w . W.view target $ ws}
+        onDisplayTag = maybe here (W.tag . W.workspace) (screenFor wi ws)
+        -- A window on a native Space joins the workspace bound to that
+        -- Space; when the read is uncertain, the display's workspace stays a
+        -- safe fallback for a window the user can actually see opening.
+        target
+          | native = fromMaybe onDisplayTag bound
+          | otherwise = onDisplayTag
+    put s {windowset=
+      if native && W.tagMember target ws
+        then W.insertUpIn target w ws
+        else W.view here . W.insertUp w . W.view target $ ws}
     -- Dialogs float by default, and so does a window the config marks
     -- alwaysOnTop. The user's manageHook runs afterwards, so doIgnore still
     -- removes them and doSink can put one in the tiling.
@@ -256,6 +313,18 @@ admitNewWindows c observed = forM_ (M.elems observed) $ \wi -> do
       in st { windowset = managed
             , ignoredWindows = if W.member w managed then ignoredWindows st
                                else S.insert w (ignoredWindows st) }
+    -- Read-only native Spaces cannot move a window to another Space, so a
+    -- manageHook (or a later shift) that puts a window on a different
+    -- workspace than its Space is corrected at the next reconciliation.
+    -- Say so now instead of silently letting the window sit in a hidden
+    -- workspace until the next snapshot.
+    ws' <- gets windowset
+    case bound >>= \t ->
+           if W.member w ws' && W.findTag w ws' /= Just t then Just t else Nothing of
+      Just t -> trace $ "Native Space policy: window " ++ show w
+                ++ " belongs on workspace " ++ show t
+                ++ "; read-only Spaces cannot move it across native Spaces"
+      Nothing -> pure ()
     -- A window of an accessory app has no ordinary activation path: the app
     -- has no Dock icon and macOS may leave its panel behind the active app.
     -- A system dialog opened while another app is focused may stay behind in
@@ -267,6 +336,62 @@ admitNewWindows c observed = forM_ (M.elems observed) $ \wi -> do
       modify $ \st -> st
         { pendingFocus = Just (nextActionId st + 1, w)
         , nextActionId = nextActionId st + 1 }
+
+-- New Spaces can be created after startup, and an overflow Space gets a
+-- generated tag. Both need a workspace before a window can join them.
+ensureSpaceTags :: XConfig Layout -> M.Map SpaceId WorkspaceId -> X ()
+ensureSpaceTags c bindings = modify $ \s ->
+  let ws = windowset s
+      missing = [t | t <- nub (M.elems bindings), not (W.tagMember t ws)]
+      add w t = w {W.hidden = W.hidden w
+                    ++ [W.Workspace t (layoutHook c) Nothing]}
+  in s {windowset = foldl' add ws missing}
+
+-- Space membership is authoritative. A window that policy moved to another
+-- logical workspace (M-S-n, doShift, a layout message) still lives on its
+-- native Space, so it is moved back rather than left visible outside every
+-- layout. Read-only Option A cannot move a window between native Spaces.
+reconcileSpaceMembership :: M.Map SpaceId WorkspaceId
+                         -> M.Map Window WindowInfo -> X ()
+reconcileSpaceMembership bindings infos = forM_ (M.toList infos) $ \(w, wi) -> do
+  s <- get
+  case windowSpace wi >>= (`M.lookup` bindings) of
+    Nothing -> pure ()
+    Just target -> case W.findTag w (windowset s) of
+      Just from | from /= target -> do
+        trace $ "Native Space policy: window " ++ show w ++ " belongs on workspace "
+             ++ show target ++ " (was " ++ show from
+             ++ "); read-only Spaces cannot move a window across native Spaces"
+        modify $ \st -> st {windowset = W.shiftWin target w (windowset st)}
+      _ -> pure ()
+
+-- Follow the active Space of every display: put the workspace bound to that
+-- Space on the screen. A Space switch only changes which workspace is shown;
+-- nothing is minimized or parked. While a plan is waiting for a forwarded
+-- Mission Control shortcut, the screen showing that Space's workspace is left
+-- alone so the one-second poll cannot undo the user's request.
+followNativeSpaces :: M.Map SpaceId WorkspaceId -> X ()
+followNativeSpaces bindings = do
+  s <- get
+  now <- io getCurrentTime
+  case nativeSpaceWorld s of
+    Nothing -> pure ()
+    Just ds -> do
+      let active = activeSpaceIds ds
+          pending = M.filterWithKey
+            (\sid until -> sid `S.notMember` active && until > now)
+            (spaceSwitchPending s)
+          targets = M.filterWithKey (\d _ ->
+            case screenOnDisplay d (windowset s) of
+              Just sc -> not (followBlocked pending (W.tag (W.workspace sc)))
+              Nothing -> False)
+            (nativeTargets ds bindings (windowset s))
+          followBlocked pending shownTag =
+            maybe False (`M.member` pending) (spaceForTag bindings shownTag)
+      modify $ \st -> st
+        {windowset = assignScreenTags targets (windowset st)
+        ,spaceSwitchPending = pending}
+
 
 -- A window seen in both snapshots whose title or application changed. One
 -- that is new, or that a manageHook ignored, has nothing to re-manage.
@@ -298,8 +423,9 @@ followObservedFocus snap observed = whenJust (snapFocused snap) $ \w -> do
 -- still inside its grace stays in the set, so it is not announced yet.
 announceRemovals :: XState -> WindowSet -> X ()
 announceRemovals previous now = forM_ gone (broadcastMessage . WindowRemoved)
-  where gone = [w | w <- W.allWindows (windowset previous)
-                  , w `notElem` W.allWindows now]
+  where nowSet = S.fromList (W.allWindows now)
+        gone = [w | w <- W.allWindows (windowset previous)
+                  , S.notMember w nowSet]
 
 screenFor :: WindowInfo -> WindowSet -> Maybe WindowScreen
 screenFor wi ws =
@@ -335,18 +461,61 @@ floatObservedWindow w = do
 -- should show.
 makePlan :: X Plan
 makePlan = do
+  -- A configured workspace can be bound to another display's Space, and a
+  -- configured tag beyond the last Space has no Space at all. Native Spaces
+  -- are read-only, so the workspace cannot be brought to this screen: put the
+  -- screen back on the workspace of its own active Space before planning.
+  fixForeignWorkspace
   -- A plan states every border it wants, so the overrides a layout asked for
   -- during this pass start from nothing.
   modify $ \s -> s {borderOverrides = M.empty, menuBarText = Nothing}
+  s0 <- get
+  now <- io getCurrentTime
+  let native = nativeSpacesOn s0
+      desired = if native
+                  then desiredSpaces (spaceBindings s0) (windowset s0)
+                  else S.empty
+      -- Only the Space a display is actually showing may be written to. A
+      -- workspace tag can outlive its active Space (a pending M-2 request,
+      -- another display's fullscreen Space), and writes there would move
+      -- windows the user cannot see.
+      activeNow = maybe S.empty activeSpaceIds (nativeSpaceWorld s0)
+      -- Nothing may be moved or hidden on a Space the user is not looking
+      -- at. An uncertain Space is left alone too: a stale tile is cheaper
+      -- than a window that jumps to the wrong desktop. A window that policy
+      -- has just moved to another workspace (M-S-n is impossible in
+      -- read-only mode) waits for the next reconciliation instead of being
+      -- parked and restored, which would flicker and journal a hide.
+      currentTags = M.fromList
+        [(w, t) | wspace <- W.workspaces (windowset s0)
+                , let t = W.tag wspace
+                , w <- W.integrate' (W.stack wspace)]
+      allowed w = not native || case M.lookup w (windowInfo s0) of
+        Just wi -> case windowSpace wi of
+          Just sid -> S.member sid desired && S.member sid activeNow
+            && M.lookup sid (spaceBindings s0) == M.lookup w currentTags
+          Nothing -> False
+        Nothing -> False
   screens <- gets (W.screens . windowset)
-  placements <- concat <$> mapM placeScreen screens
+  placements <- concat <$> mapM (placeScreen native allowed) screens
   c <- asks config
   catchX (logHook c) (pure ())
   s <- get
   let ws = windowset s
       shown = [w | Placement w _ <- placements]
+      shownSet = S.fromList shown
       pending = M.keysSet (unconfirmed s)
       floats = [w | w <- shown, M.member w (W.floating ws)]
+      focusReq = requestedFocus s shownSet
+      switchReq = if native then spaceSwitchTarget s else Nothing
+  -- Warm a pending Space switch before the plan reaches the helper. The
+  -- deadline lets a failed shortcut (Mission Control shortcuts disabled)
+  -- fall back to the active Space instead of blocking the follow forever.
+  case switchReq of
+    Just req | M.notMember (switchSpace req) (spaceSwitchPending s) ->
+      modify $ \st -> st {spaceSwitchPending =
+        M.insert (switchSpace req) (addUTCTime 3 now) (spaceSwitchPending st)}
+    _ -> pure ()
   -- Floating windows that must stay in front of the tiling: system dialogs
   -- and panels by classification, plus whatever the config marks.
   overlayList <- fmap concat $ forM floats $ \w -> do
@@ -359,10 +528,11 @@ makePlan = do
     , planBorders = [BorderWidth w n | (w,n) <- M.toList (borderOverrides s)]
     , planFloating = floats
     , planOverlay = overlayList
-    , planHide = [w | w <- W.allWindows ws, w `notElem` shown
-                 , S.notMember w pending]
-    , planFocus = requestedFocus s shown
-    , planAction = case requestedFocus s shown of
+    , planHide = [w | w <- W.allWindows ws, S.notMember w shownSet
+                 , S.notMember w pending
+                 , not native || allowed w]
+    , planFocus = focusReq
+    , planAction = case focusReq of
         Just _ -> fst <$> pendingFocus s
         Nothing -> Nothing
     , planFocusForMs = 400
@@ -372,12 +542,69 @@ makePlan = do
     , planCheckpoint = checkpoint s
     , planWorkspaces = workspaceSummary c ws
     , planStatus = menuBarText s
+    , planActivateSpace = switchReq
     }
+
+-- The workspace each screen should show for its display's current Space.
+-- Displays without an observation, or a fullscreen Space, are absent.
+nativeTargets :: [DisplaySpaces] -> M.Map SpaceId WorkspaceId -> WindowSet
+              -> M.Map Int WorkspaceId
+nativeTargets ds bindings ws = M.fromList
+  [ (spaceDisplay d, t)
+  | d <- ds
+  , spaceCurrent d `elem` normalSpaceIds d
+  , Just t <- [M.lookup (spaceCurrent d) bindings]
+  , Just _ <- [screenOnDisplay (spaceDisplay d) ws]
+  ]
+
+-- Leave the focused screen on a workspace its own active Space can show. A
+-- Space switch for a workspace on this display is allowed (the plan carries
+-- activateSpace); a workspace bound to another display, or to no Space, is
+-- refused with a log entry.
+fixForeignWorkspace :: X ()
+fixForeignWorkspace = do
+  s <- get
+  when (nativeSpacesOn s) $ case nativeSpaceWorld s of
+    Nothing -> pure ()
+    Just ds -> case W.current (windowset s) of
+      sc -> case M.lookup (displayID (W.screenDetail sc)) (displaySpacesByDisplay ds) of
+        Nothing -> pure ()
+        Just display -> do
+          let here = normalSpaceIds display
+              tag = W.tag (W.workspace sc)
+              target = spaceForTag (spaceBindings s) tag
+              d = displayID (W.screenDetail sc)
+              targets = nativeTargets ds (spaceBindings s) (windowset s)
+          -- An unbound tag (a configured workspace with no native Space)
+          -- cannot be shown either: there is nothing to switch to.
+          when (maybe True (`notElem` here) target) $
+            case M.lookup d targets of
+              Just t | t /= tag -> do
+                trace $ "Native Space policy: workspace " ++ show tag
+                     ++ " is not on this display's active Space; staying on " ++ show t
+                modify $ \st -> st {windowset = assignScreenTags targets (windowset st)}
+              _ -> pure ()
+
+-- The workspace in view on the focused screen is bound to a native Space the
+-- display is not showing: the user asked for it with M-1..0, and read-only
+-- Option A can only forward the Mission Control shortcut.
+spaceSwitchTarget :: XState -> Maybe SpaceSwitch
+spaceSwitchTarget s = do
+  guard (nativeSpacesOn s)
+  ds <- nativeSpaceWorld s
+  let ws = windowset s
+      sc = W.current ws
+      d = displayID (W.screenDetail sc)
+  target <- spaceForTag (spaceBindings s) (W.tag (W.workspace sc))
+  display <- M.lookup d (displaySpacesByDisplay ds)
+  guard (target `elem` normalSpaceIds display)
+  guard (spaceCurrent display /= target)
+  pure (SpaceSwitch d target)
 
 -- Run one screen's layout, keep any layout state it returns, and add the
 -- floating windows, whose geometry is relative to that screen.
-placeScreen :: WindowScreen -> X [Placement]
-placeScreen sc = do
+placeScreen :: Bool -> (Window -> Bool) -> WindowScreen -> X [Placement]
+placeScreen native allowed sc = do
   floats <- gets (W.floating . windowset)
   -- A window whose absence is still unconfirmed is not actionable: leave it out
   -- of both the tiled stack and the floating rectangles, so the plan neither
@@ -386,20 +613,22 @@ placeScreen sc = do
   let ws = W.workspace sc
       area = screenRect (W.screenDetail sc)
       tiled = ws {W.stack = W.stack ws >>= W.filter (\w -> M.notMember w floats
-                                                        && S.notMember w pending)}
+                                                        && S.notMember w pending
+                                                        && allowed w)}
   (tiledRects,newLayout) <- runLayout tiled area
   whenJust newLayout $ \l -> modify $ \s -> s {windowset = W.mapWorkspace
     (\cw -> if W.tag cw == W.tag ws then cw {W.layout=l} else cw) (windowset s)}
   let floatRects = [(w,fromRationalRect area rr)
                    | w <- W.integrate' (W.stack ws), Just rr <- [M.lookup w floats]
-                   , S.notMember w pending]
+                   , S.notMember w pending
+                   , not native || allowed w]
   pure [Placement w rect | (w,rect) <- tiledRects ++ floatRects]
 
 -- Focus is only ever requested for a window a key binding asked for, and only
 -- while that window is actually being shown.
-requestedFocus :: XState -> [Window] -> Maybe Window
+requestedFocus :: XState -> S.Set Window -> Maybe Window
 requestedFocus s shown = case pendingFocus s of
-  Just (_,w) | w `elem` shown -> Just w
+  Just (_,w) | S.member w shown -> Just w
   _ -> Nothing
 
 -- One entry per workspace for the status bar, in config order, with any
@@ -407,13 +636,14 @@ requestedFocus s shown = case pendingFocus s of
 workspaceSummary :: XConfig Layout -> WindowSet -> [WorkspaceInfo]
 workspaceSummary c ws =
   [ WorkspaceInfo (W.tag w) (length $ W.integrate' $ W.stack w)
-      (W.tag w == W.currentTag ws) (W.tag w `elem` onScreens)
+      (W.tag w == W.currentTag ws) (S.member (W.tag w) onScreens)
   | w <- configured ++ generated ]
   where
-    onScreens = map (W.tag . W.workspace) (W.screens ws)
-    configured = [w | t <- workspaces c
-                 , Just w <- [find ((==t) . W.tag) (W.workspaces ws)]]
-    generated = [w | w <- W.workspaces ws, W.tag w `notElem` workspaces c]
+    onScreens = S.fromList (map (W.tag . W.workspace) (W.screens ws))
+    byTag = M.fromList [(W.tag w, w) | w <- W.workspaces ws]
+    cfgTags = S.fromList (workspaces c)
+    configured = mapMaybe (`M.lookup` byTag) (workspaces c)
+    generated = [w | w <- W.workspaces ws, S.notMember (W.tag w) cfgTags]
 
 -- A bridge-session checkpoint. AX handles are never persisted across a new
 -- native process. read-layout failures fall back to the new config's layout.
@@ -430,7 +660,10 @@ data Saved = Saved
   , savedWorkspaces :: [SavedWorkspace], savedDisplays :: [(Int,String)]
   , savedFloats :: [SavedFloat]
   -- Show-encoded PersistentExtension values; absent from older checkpoints.
-  , savedExtensions :: Maybe [(String,String)] } deriving (Generic,Show)
+  , savedExtensions :: Maybe [(String,String)]
+  -- Native Space bindings from the opt-in mode; absent from checkpoints
+  -- written in virtual-workspace mode.
+  , savedSpaceBindings :: Maybe [(SpaceId, WorkspaceId)] } deriving (Generic,Show)
 instance ToJSON Saved
 instance FromJSON Saved
 checkpoint :: XState -> Value
@@ -442,6 +675,7 @@ checkpoint s = toJSON $ Saved 1 (epoch s) (W.currentTag ws)
   [SavedFloat w (fromRational x) (fromRational y) (fromRational rw) (fromRational rh)
     | (w,W.RationalRect x y rw rh) <- M.toList (W.floating ws)]
   (Just [(k,v) | (k,Just v) <- M.toList (M.map persisted (extensibleState s))])
+  (if nativeSpacesOn s then Just (M.toList (spaceBindings s)) else Nothing)
   where ws=windowset s
         persisted (Left v) = Just v
         persisted (Right (PersistentExtension a)) = Just (show a)
@@ -468,7 +702,8 @@ rebuild :: XConfig Layout -> [DisplayInfo] -> M.Map Window WindowInfo
 rebuild c ds live saved = W.view (savedCurrent saved) placed {W.floating=floats}
   where
     base = windowset (initialState c ds)
-    tags = map W.tag (W.workspaces base)
+    tags = nub (map W.tag (W.workspaces base)
+                ++ map snd (fromMaybe [] (savedSpaceBindings saved)))
     workspaces' = restoreWorkspaces c live saved tags
     placed = assignScreens base ds saved tags workspaces'
     floats = restoreFloats saved placed
@@ -477,12 +712,13 @@ rebuild c ds live saved = W.view (savedCurrent saved) placed {W.floating=floats}
 -- are still alive. A window claimed by two workspaces stays on the first.
 restoreWorkspaces :: XConfig Layout -> M.Map Window WindowInfo -> Saved
                   -> [WorkspaceId] -> [WindowSpace]
-restoreWorkspaces c live saved tags = snd (foldl' step (S.empty,[]) tags)
+restoreWorkspaces c live saved tags = reverse . snd $ foldl' step (S.empty,[]) tags
   where
-    step (claimed,acc) t = case find ((==t) . savedTag) (savedWorkspaces saved) of
-      Nothing -> (claimed,acc ++ [W.Workspace t (layoutHook c) Nothing])
+    savedByTag = M.fromList [(savedTag sw, sw) | sw <- savedWorkspaces saved]
+    step (claimed,acc) t = case M.lookup t savedByTag of
+      Nothing -> (claimed, W.Workspace t (layoutHook c) Nothing : acc)
       Just sw -> (S.union claimed (S.fromList ids)
-                 ,acc ++ [W.Workspace t (savedLayoutOr c sw) (stackOf sw ids)])
+                 , W.Workspace t (savedLayoutOr c sw) (stackOf sw ids) : acc)
         where ids = nub [w | w <- savedWindows sw
                        , M.member w live, S.notMember w claimed]
     stackOf sw ids = case savedFocus sw of
@@ -568,7 +804,10 @@ handshake c keymap = object
               | ((m,b),a) <- M.toList (mouseBindings c c)]
   ,"borderWidth" .= borderWidth c,"borderColor" .= focusedBorderColor c
   ,"normalBorderColor" .= normalBorderColor c
-  ,"focusFollowsMouse" .= focusFollowsMouse c]
+  ,"focusFollowsMouse" .= focusFollowsMouse c
+  -- Opt-in: the helper loads read-only SkyLight symbols only when this is
+  -- true, so the default build keeps the public-API-only contract.
+  ,"nativeSpaces" .= nativeSpaces c]
 
 mouseActionName :: MouseAction -> String
 mouseActionName MouseMove = "move"

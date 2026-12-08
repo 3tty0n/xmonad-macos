@@ -134,6 +134,7 @@ library
     XMonad.MacOS
     XMonad.MacOS.Types
     XMonad.MacOS.Protocol
+    XMonad.MacOS.Spaces
     XMonad.MacOS.Engine
     XMonad.MacOS.CLI
   other-modules: Paths_xmonad_macos
@@ -164,5 +165,6 @@ test-suite core-tests
     RefocusLastTests
     ResizableThreeColTests
     SpawnOnTests
+    SpaceTests
     WorkspaceNamesTests
   build-depends: xmonad-macos

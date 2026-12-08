@@ -21,7 +21,9 @@ st0 = XState
   , windowInfo = M.empty, ignoredWindows = S.empty, generation = 0, epoch = 0
   , pendingFocus = Nothing, nativeFocus = Nothing, nextActionId = 0, displayAffinity = M.empty
   , borderOverrides = M.empty, keyGrab = Nothing, commands = []
-  , extensibleState = M.empty, menuBarText = Nothing, unconfirmed = M.empty }
+  , extensibleState = M.empty, menuBarText = Nothing, unconfirmed = M.empty
+  , nativeSpacesOn = False, nativeSpaceWorld = Nothing
+  , spaceBindings = M.empty, spaceSwitchPending = M.empty }
 
 fullRect :: Rectangle
 fullRect = Rectangle 0 0 1000 800

@@ -36,8 +36,8 @@ The table includes example-config additions.
 | `M-C-m` | Equalize Mosaic shares (other layouts unchanged) |
 | `M-,` / `M-.` | More / fewer masters |
 | `M-Space` / `M-S-Space` | Next layout / reset |
-| `M-1…9`, `M-0` | View that **virtual** workspace |
-| `M-S-1…9`, `M-S-0` | Move focused window there |
+| `M-1…9`, `M-0` | View that **virtual** workspace; in `nativeSpaces` mode, forward the native Space shortcut |
+| `M-S-1…9`, `M-S-0` | Move focused window there; not possible across native Spaces |
 | `M-w` / `M-e` | Focus screen 0 / 1 |
 | `M-r` | Reflect layout (overrides default screen-2 focus) |
 | `M-S-w` / `M-S-e` / `M-S-r` | Send to that screen's workspace |
@@ -76,11 +76,45 @@ default. `XMonad.Actions.UpdatePointer`'s `updatePointer` in the `logHook`
 moves the pointer to the focused window; the helper skips it when the pointer
 is already there or a mod-drag is in progress.
 
+## Native Spaces (opt-in)
+
+`nativeSpaces = True` turns the default virtual workspaces into a one-to-one
+mapping with native Mission Control Spaces:
+
+```haskell
+main = xmonad $ def { nativeSpaces = True }
+```
+
+The helper reads each display's Spaces and each window's Space read-only and
+reports them with the snapshot. Policy binds a stable Space ID to a workspace
+tag, and each display shows the workspace bound to its active Space. Windows
+on another Space are retained but never parked or minimized, so switching a
+Space has no restore animation. Per-Space layout, stack and focus are the
+workspace state you already use; the checkpoint carries the bindings.
+
+`M-1`…`M-9` on the visible display asks the helper to forward the system's
+Mission Control shortcut (Control-`1`…`9` by default). That path is
+best-effort: it needs those shortcuts enabled and covers the first nine
+ordinary Spaces. If the switch does not happen, `bridge.log` says so and the
+view returns to the active Space after about three seconds.
+
+Read-only mode cannot move a window between native Spaces, so `M-S-n`,
+`doShift` and similar moves are undone on the next snapshot (with a log
+entry); drag the window in Mission Control instead. Modes, fullscreen Spaces
+and Mission Control's animation are macOS's; the mode expects "Displays have
+separate Spaces". If the read-only symbols are missing after an OS update,
+the helper reports that and virtual workspaces continue. See
+[Spaces design](SPACES.md).
+
+`xmonad status` and `xmonad doctor` include the Space world and availability;
+`--diagnose` prints them directly.
+
 ## Displays and focus
 
-One virtual workspace per display. Screen 0 is the macOS primary. A replug
-with the same display ID reclaims its workspace. Mission Control Desktops
-are still not these workspaces.
+One virtual workspace per display by default. Screen 0 is the macOS primary.
+A replug with the same display ID reclaims its workspace. With
+`nativeSpaces = True`, the active Space of each display selects its workspace
+instead; bindings follow the Space ID.
 
 ## Menu and status
 

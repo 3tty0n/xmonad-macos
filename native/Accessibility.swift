@@ -4,9 +4,90 @@ import AppKit
 import ApplicationServices
 import Darwin
 
+private let logDateLock = NSLock()
+private let logDateFormatter = ISO8601DateFormatter()
 func logMessage(_ s: String) {
-  let text = "[\(ISO8601DateFormatter().string(from:Date()))] \(s)\n"
+  logDateLock.lock()
+  let stamp = logDateFormatter.string(from: Date())
+  logDateLock.unlock()
+  let text = "[\(stamp)] \(s)\n"
   FileHandle.standardError.write(Data(text.utf8))
+}
+// Batch-read the per-window AX attributes in one Mach IPC instead of 8+
+// separate round trips per window on every scan.
+struct AXWindowBatch {
+  var role: String?
+  var subrole: String?
+  var frame: Rect?
+  var title: String?
+  var minimized: Bool?
+  var fullScreen: Bool?
+  var main: Bool?
+}
+private let batchWindowAttrs: CFArray = [
+  kAXRoleAttribute,
+  kAXSubroleAttribute,
+  kAXPositionAttribute,
+  kAXSizeAttribute,
+  kAXTitleAttribute,
+  kAXMinimizedAttribute,
+  "AXFullScreen",
+  kAXMainAttribute,
+] as CFArray
+private func axBatchError(_ raw: AnyObject) -> AXError? {
+  guard CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+  let val = unsafeBitCast(raw, to: AXValue.self)
+  guard AXValueGetType(val) == .axError else { return nil }
+  var err = AXError.success
+  return AXValueGetValue(val, .axError, &err) ? err : nil
+}
+func axReadWindowBatch(_ e: AXUIElement) -> AXWindowBatch? {
+  var raw: CFArray?
+  let status = AXUIElementCopyMultipleAttributeValues(e, batchWindowAttrs, [], &raw)
+  guard status == .success, let values = raw as? [AnyObject], values.count == 8 else {
+    return nil
+  }
+  var out = AXWindowBatch()
+  if axBatchError(values[0]) == nil, let role = values[0] as? String { out.role = role }
+  if axBatchError(values[1]) == nil, let subrole = values[1] as? String { out.subrole = subrole }
+  if axBatchError(values[2]) == nil, axBatchError(values[3]) == nil,
+    CFGetTypeID(values[2]) == AXValueGetTypeID(), CFGetTypeID(values[3]) == AXValueGetTypeID()
+  {
+    var point = CGPoint.zero
+    var size = CGSize.zero
+    if AXValueGetValue(unsafeBitCast(values[2], to: AXValue.self), .cgPoint, &point),
+      AXValueGetValue(unsafeBitCast(values[3], to: AXValue.self), .cgSize, &size)
+    {
+      out.frame = Rect(CGRect(x: point.x, y: point.y, width: size.width, height: size.height))
+    }
+  }
+  if axBatchError(values[4]) == nil, let title = values[4] as? String { out.title = title }
+  if let err = axBatchError(values[5]) {
+    if err == .attributeUnsupported { out.minimized = false }
+  } else if let mini = values[5] as? Bool {
+    out.minimized = mini
+  }
+  if let err = axBatchError(values[6]) {
+    if err == .attributeUnsupported { out.fullScreen = false }
+  } else if let fs = values[6] as? Bool {
+    out.fullScreen = fs
+  }
+  if axBatchError(values[7]) == nil, let main = values[7] as? Bool { out.main = main }
+  return out
+}
+func windowEligibility(_ e: AXUIElement, batch: AXWindowBatch, subrole: String,
+                       accessory: Bool = false) -> Bool? {
+  guard let role = batch.role, let fullScreen = batch.fullScreen else { return nil }
+  guard let position = axSettableRead(e, kAXPositionAttribute) else { return nil }
+  if isManagedPopupSubrole(subrole) {
+    return windowRoleIsEligible(role: role, subrole: subrole, fullScreen: fullScreen,
+                               positionSettable: position, sizeSettable: false,
+                               accessory: accessory)
+  }
+  guard let size = axSettableRead(e, kAXSizeAttribute) else { return nil }
+  return windowRoleIsEligible(role: role, subrole: subrole, fullScreen: fullScreen,
+                             positionSettable: position, sizeSettable: size,
+                             accessory: accessory)
 }
 func axCopy(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
   var raw: CFTypeRef?
@@ -111,15 +192,36 @@ func scanReadiness(recordedLaunch: Double, observedLaunch: Double,
 func axListedAsWindow(_ e: AXUIElement) -> Bool {
   reportsAsWindowRole(axString(e, kAXRoleAttribute)) && axFrame(e) != nil
 }
-// A native tab group exposes a single AXTabGroup child on the visible
-// container window. Every tab is also an AXWindow at the container's frame,
-// so this is the public signal that separates the real window from its tab
-// siblings.
+// A native tab group exposes an AXTabGroup on the visible container window
+// (directly under AXChildren or nested under an AXToolbar/AXGroup container).
+// Every tab is also an AXWindow at the container's frame, so this is the
+// public signal that separates the real window from its tab siblings.
+private let tabGroupSkipRoles: Set<String> = [
+  "AXTextArea", "AXWebArea", "AXScrollArea", "AXTable", "AXOutline",
+  "AXList", "AXImage", "AXStaticText", "AXMenu", "AXMenuBar",
+]
 func axHasTabGroupChild(_ e: AXUIElement) -> Bool {
-  guard let children = axCopy(e, kAXChildrenAttribute) as? [AXUIElement] else {
+  guard let top = axCopy(e, kAXChildrenAttribute) as? [AXUIElement] else {
     return false
   }
-  return children.contains { axString($0, kAXRoleAttribute) == "AXTabGroup" }
+  var queue: [(AXUIElement, Int)] = top.map { ($0, 1) }
+  var head = 0
+  var visited = 0
+  while head < queue.count && visited < 48 {
+    let (node, depth) = queue[head]
+    head += 1
+    visited += 1
+    let role = axString(node, kAXRoleAttribute)
+    if role == "AXTabGroup" { return true }
+    if depth < 3 && !tabGroupSkipRoles.contains(role),
+      let kids = axCopy(node, kAXChildrenAttribute) as? [AXUIElement]
+    {
+      for k in kids where queue.count < 64 {
+        queue.append((k, depth + 1))
+      }
+    }
+  }
+  return false
 }
 // System-wide AXFocusedWindow can name a text area inside the frame (Emacs).
 func axWindowRoot(_ e: AXUIElement) -> AXUIElement {
@@ -191,6 +293,47 @@ func cgVisibleFrames() -> [(pid_t, Rect)]? {
     return (pid, frame)
   }
 }
+// Exact identity for native-Spaces mode. kCGWindowNumber is public metadata;
+// _AXUIElementGetWindow gives the same number for an AX window, so two
+// same-PID/same-frame windows on different Spaces can be told apart.
+func cgOnScreenWindows() -> [(CGWindowID, pid_t, Rect)]? {
+  guard
+    let list = CGWindowListCopyWindowInfo(
+      [.optionOnScreenOnly, .excludeDesktopElements],
+      kCGNullWindowID) as? [[String: Any]]
+  else { return nil }
+  return list.compactMap { d in
+    guard let layer = (d[kCGWindowLayer as String] as? NSNumber)?.intValue,
+      cgWindowIsApplicationLayer(layer),
+      let windowID = (d[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+      let pid = (d[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+      let bounds = d[kCGWindowBounds as String] as? [String: Any],
+      let r = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+      let frame = Rect(r)
+    else { return nil }
+    return (windowID, pid, frame)
+  }
+}
+// Every application window the WindowServer knows, including windows on
+// native Spaces that are not currently visible. Used only to prove that a
+// record AX no longer lists still exists, so an off-Space window is not
+// mistaken for a closed one.
+func cgAllApplicationWindowIDs() -> Set<CGWindowID>? {
+  guard
+    let list = CGWindowListCopyWindowInfo(
+      [.optionAll, .excludeDesktopElements],
+      kCGNullWindowID) as? [[String: Any]]
+  else { return nil }
+  var ids = Set<CGWindowID>()
+  for d in list {
+    guard let layer = (d[kCGWindowLayer as String] as? NSNumber)?.intValue,
+      cgWindowIsApplicationLayer(layer),
+      let windowID = (d[kCGWindowNumber as String] as? NSNumber)?.uint32Value
+    else { continue }
+    ids.insert(windowID)
+  }
+  return ids
+}
 // Accessory apps normally own no windows, so they are not scanned. One that
 // currently owns an on-screen application window is a real UI surface: Box
 // Drive's integration panel is a fixed-size standard window of an LSUIElement
@@ -260,14 +403,21 @@ final class AXRecord {
   // keep re-issuing the same write for as long as plans keep arriving.
   var backoff = WriteBackoff()
   var minSize: (Int, Int)?
-  init(_ wid: UInt64, _ e: AXUIElement, _ app: AppDescriptor, _ frame: Rect) {
+  // Exact identity for the opt-in native-Spaces mode. cgWindowID comes from
+  // _AXUIElementGetWindow; nativeSpaces is nil until this scan queried it,
+  // and an empty set means the WindowServer reported no membership.
+  var cgWindowID: CGWindowID?
+  var nativeSpaces: Set<UInt64>?
+  var nativeSpace: UInt64?
+  init(_ wid: UInt64, _ e: AXUIElement, _ app: AppDescriptor, _ frame: Rect,
+       title: String? = nil, subrole: String? = nil) {
     self.wid = wid
     element = e
     descriptor = app
     self.frame = frame
-    title = axString(e, kAXTitleAttribute)
+    self.title = title ?? axString(e, kAXTitleAttribute)
     identifier = axString(e, kAXIdentifierAttribute)
-    subrole = axString(e, kAXSubroleAttribute)
+    self.subrole = subrole ?? axString(e, kAXSubroleAttribute)
   }
   var recovery: RecoveryEntry {
     RecoveryEntry(
@@ -283,6 +433,11 @@ struct ScanResult {
   var windows: [WindowInfo], focused: UInt64?, nativeFullScreen: Bool
   var stack: [StackEntry] = []
   var metrics = ScanMetrics()
+  // True when the helper is in native-Spaces mode (the engine asked and the
+  // private read-only symbols loaded). `spaces` is nil when this generation's
+  // read failed; policy keeps its last good observation.
+  var nativeSpaces = false
+  var spaces: [NativeSpaceDisplay]?
 }
 struct PointerDragSession {
   var wid: UInt64, mode: PointerMode, start: CGPoint, initial: Rect
@@ -341,6 +496,14 @@ final class AXStore {
   private var scanBackoff: [pid_t: AppScanBackoff] = [:]
   private var lastScannedAt: [pid_t: Date] = [:]
   private var lastScanMetricsLog = Date.distantPast
+  // Lazy: the private read-only symbols are not even resolved unless the
+  // engine asked for the opt-in native-Spaces mode.
+  private lazy var nativeSpaceReader = NativeSpaceReader.shared
+  private var nativeUnavailableLogged = false
+  private var lastNativeSpaceFailureAt = Date.distantPast
+  private var nativeWorldSeen = false
+  private var nativeFailureSince: Date?
+  private var nativeFallbackLogged = false
   private var actionFirstSeen: [Int: Date] = [:]
   private var actionFrom: [Int: UInt64] = [:]
   private var pendingAck: (Int, UInt64?, Bool)?
@@ -448,17 +611,19 @@ final class AXStore {
   // plus either a nearby old frame or ownership (a token means we may have
   // moved the window ourselves, so its frame is not a reliable anchor).
   // Two stale records matching the same element is never guessed at.
-  private func adoptStale(_ stale: [AXRecord], _ adopted: Set<UInt64>, _ e: AXUIElement)
+  private func adoptStale(_ stale: [AXRecord], _ adopted: Set<UInt64>, _ e: AXUIElement,
+                          knownTitle: String? = nil, knownFrame: Rect? = nil)
     -> AXRecord?
   {
     let candidates = stale.filter { !adopted.contains($0.wid) }
+    guard !candidates.isEmpty else { return nil }
     let ident = axString(e, kAXIdentifierAttribute)
     let matches: [AXRecord]
     if !ident.isEmpty {
       matches = candidates.filter { $0.identifier == ident }
     } else {
-      let title = axString(e, kAXTitleAttribute)
-      let frame = axFrame(e)
+      let title = knownTitle ?? axString(e, kAXTitleAttribute)
+      let frame = knownFrame ?? axFrame(e)
       matches = candidates.filter { r in
         guard r.title == title else { return false }
         let framesNear = frame.map { r.frame.near($0, tolerance: 8) } ?? false
@@ -467,14 +632,71 @@ final class AXStore {
     }
     return matches.count == 1 ? matches.first : nil
   }
-  func scan(apps: [AppDescriptor], displays: [DisplayInfo], generation: Int, epoch: Int)
-    -> ScanResult
+  func scan(apps: [AppDescriptor], displays: [DisplayInfo], generation: Int, epoch: Int,
+            nativeSpaces: Bool = false) -> ScanResult
   {
     let scanStarted = Date()
     var metrics = ScanMetrics()
     let previousEpoch = activeEpoch
     latestGeneration = generation
     activeEpoch = epoch
+    // Native-Space identity is loaded lazily: the private read-only symbols
+    // are only touched when the engine's handshake asked for this mode.
+    if nativeSpaces && !nativeSpaceReader.available && !nativeUnavailableLogged {
+      nativeUnavailableLogged = true
+      logMessage("Native Spaces unavailable: \(nativeSpaceReader.unavailableReason ?? "unknown reason")")
+    }
+    let nativeCapable = nativeSpaces && nativeSpaceReader.available
+    let rawSpaces = nativeCapable ? nativeSpaceReader.displaySpaces() : nil
+    // A world missing an attached display is not a smaller world; treating it
+    // as one would freeze the unobserved display's windows. Keep the previous
+    // world until every display has answered.
+    let expectedDisplays = Set(displays.map(\.display))
+    let spaceDataComplete = rawSpaces.map {
+      Set($0.map(\.display)) == expectedDisplays
+    } ?? false
+    let spaceData = spaceDataComplete
+      ? rawSpaces.map { orderNativeSpaces($0, displays: displays) }
+      : nil
+    let spaceDataOK = !(spaceData?.isEmpty ?? true)
+    var nativeMembershipOK = true
+    if nativeCapable && !spaceDataOK
+      && Date().timeIntervalSince(lastNativeSpaceFailureAt) > 30
+    {
+      lastNativeSpaceFailureAt = Date()
+      logMessage("Native Spaces: this scan could not read display Spaces; keeping the last world")
+    }
+    // A mode that has never produced a complete world (for example a
+    // mirrored-display arrangement whose UUIDs do not map) must not freeze
+    // every window. After a two-second grace, report the mode unavailable so
+    // the engine can use virtual workspaces; a world seen before keeps the
+    // mode through transient failures.
+    let scanNow = Date()
+    if spaceDataOK {
+      nativeWorldSeen = true
+      nativeFailureSince = nil
+      nativeFallbackLogged = false
+    } else if nativeCapable, nativeFailureSince == nil {
+      nativeFailureSince = scanNow
+    }
+    let nativeGrace: TimeInterval = nativeWorldSeen ? 30 : 2
+    let reportNative = nativeCapable
+      && (nativeFailureSince.map { scanNow.timeIntervalSince($0) < nativeGrace } ?? true)
+    if nativeCapable && !reportNative && !nativeFallbackLogged {
+      nativeFallbackLogged = true
+      logMessage(
+        "Native Spaces: no complete world for \(Int(nativeGrace))s; "
+          + "falling back to virtual workspaces")
+    }
+    let activeSpaces = Set(spaceDataOK ? spaceData!.map(\.current) : [])
+    let normalSpaceIDs = Set(
+      spaceDataOK ? spaceData!.flatMap { normalNativeSpaces($0).map(\.id) } : [])
+    var displayBySpace: [UInt64: Int] = [:]
+    if spaceDataOK {
+      for display in spaceData! {
+        for space in normalNativeSpaces(display) { displayBySpace[space.id] = display.display }
+      }
+    }
     // A changed display arrangement moves every window's real frame; a
     // backoff computed for the old arrangement must not defer the new one.
     if displays != self.displays || previousEpoch != epoch {
@@ -483,8 +705,8 @@ final class AXStore {
       lastScannedAt.removeAll()
     }
     self.displays = displays
-    let livePIDs = Set(apps.map(\.pid))
-    let launches = Dictionary(apps.map { ($0.pid, $0.launch) }, uniquingKeysWith: { _, last in last })
+    let appByPID = Dictionary(apps.map { ($0.pid, $0) }, uniquingKeysWith: { _, last in last })
+    let livePIDs = Set(appByPID.keys)
     // Drop state for processes that are no longer listed, but keep a failed
     // app's breaker across a transient NSWorkspace omission.
     scanBackoff = scanBackoff.filter { livePIDs.contains($0.key) }
@@ -495,24 +717,22 @@ final class AXStore {
     // engine then treats it as new and adopts it onto the workspace in
     // view, so wait for a second scan and ask the kernel as well.
     for (id, r) in Array(records) {
-      let listed = apps.contains {
-        $0.pid == r.descriptor.pid
-          && abs($0.launch - r.descriptor.launch) < 0.01
-      }
+      let observedApp = appByPID[r.descriptor.pid]
+      let listed = observedApp.map { abs($0.launch - r.descriptor.launch) < 0.01 } ?? false
       if listed {
         r.appAbsent = 0
         continue
       }
       r.appAbsent += 1
       let replaced = processWasReplaced(recorded: r.descriptor.launch,
-                                        observed: launches[r.descriptor.pid])
+                                        observed: observedApp?.launch)
       if replaced || (r.appAbsent >= 2 && processIsGone(r.descriptor.pid)) {
         releaseOwnership(r)
         records.removeValue(forKey: id)
       }
     }
     for (pid, registration) in observers {
-      if let launch = launches[pid], abs(launch - registration.launch) < 0.01 { continue }
+      if let launch = appByPID[pid]?.launch, abs(launch - registration.launch) < 0.01 { continue }
       if let ob = observers.removeValue(forKey: pid) {
         DispatchQueue.main.async {
           CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(ob.observer), .commonModes)
@@ -523,9 +743,13 @@ final class AXStore {
     var succeeded: Set<pid_t> = []
     var hiddenPIDs: Set<pid_t> = []
     var readsReady: Set<UInt64> = []
+    var minimizedReads: [UInt64: Bool] = [:]
     var coolingPIDs: Set<pid_t> = []
     var deferredPIDs: Set<pid_t> = []
     var unresponsivePIDs: Set<pid_t> = []
+    // Query system focus once per scan so tab container selection, same-frame
+    // Space disambiguation, and snapshot focus all share one AX round trip.
+    let focusedWindow = focusedAXWindow()
     let budgetEnd = Date().addingTimeInterval(0.45)
     let ownedPIDs = Set(records.values.compactMap { $0.token == nil ? nil : $0.descriptor.pid })
     let orderNow = Date()
@@ -596,22 +820,37 @@ final class AXStore {
         scanBackoff[app.pid] = next
       }
       succeeded.insert(app.pid)
+      let appRecords = records.values.filter { $0.descriptor.pid == app.pid }
+      // Batch-read attributes once per window so tab detection, geometry,
+      // eligibility and minimized state reuse the same Mach IPC result.
+      let batches: [AXWindowBatch?] = windows.map { e in
+        AXUIElementSetMessagingTimeout(e, timeout)
+        return axReadWindowBatch(e)
+      }
       // Native tab groups expose every tab as an AXWindow at the container's
-      // frame. Only the window with an AXTabGroup child is the visible
-      // container; marking the others keeps a two-tab Ghostty window from
-      // looking like two same-frame peers and being dropped as ambiguous.
-      for r in records.values where r.descriptor.pid == app.pid {
-        r.tabSibling = false
-      }
-      var tabSiblings: [AXUIElement] = []
+      // frame. Only the canonical container is managed; marking the others
+      // keeps a multi-tab Ghostty window from looking like same-frame peers
+      // and being dropped as ambiguous.
+      for r in appRecords { r.tabSibling = false }
+      var tabSiblingIdx = Set<Int>()
+      var hasTabGroupByIndex: [Int: Bool] = [:]
       if windows.count > 1 {
-        let candidates = windows.map {
-          TabCandidate(frame: axFrame($0), hasTabGroup: axHasTabGroupChild($0))
+        let candidates = windows.indices.map { i -> TabCandidate in
+          let e = windows[i]
+          let b = batches[i]
+          let frame = b?.frame ?? axFrame(e)
+          let hasTabGroup = axHasTabGroupChild(e)
+          hasTabGroupByIndex[i] = hasTabGroup
+          let isFocused = focusedWindow.map { CFEqual($0, e) } ?? false
+          let isTracked = appRecords.contains { CFEqual($0.element, e) }
+          return TabCandidate(
+            frame: frame, hasTabGroup: hasTabGroup,
+            isFocused: isFocused, isMain: b?.main == true, isTracked: isTracked)
         }
-        tabSiblings = tabSiblingIndices(candidates).sorted().map { windows[$0] }
+        tabSiblingIdx = tabSiblingIndices(candidates)
       }
-      for r in records.values where r.descriptor.pid == app.pid {
-        if tabSiblings.contains(where: { CFEqual($0, r.element) }) {
+      for r in appRecords {
+        if tabSiblingIdx.contains(where: { CFEqual(windows[$0], r.element) }) {
           r.tabSibling = true
         }
       }
@@ -619,34 +858,81 @@ final class AXStore {
       // out fresh ones for the same windows. A record whose element none
       // of this scan's windows matches is a candidate to re-identify by
       // AXIdentifier, or by title+frame, onto a replacement element below.
-      let stale = records.values.filter { r in
-        r.descriptor.pid == app.pid && !windows.contains { CFEqual($0, r.element) }
+      let stale = appRecords.filter { r in
+        !windows.contains { CFEqual($0, r.element) }
       }
+      let staleWids = Set(stale.map(\.wid))
       var adopted: Set<UInt64> = []
-      for e in windows {
-        if tabSiblings.contains(where: { CFEqual($0, e) }) { continue }
+      var reboundTabRecords: Set<UInt64> = []
+      for (i, e) in windows.enumerated() {
+        if tabSiblingIdx.contains(i) { continue }
+        let batch = batches[i]
+        let observedFrame = batch?.frame ?? axFrame(e)
+        let observedTitle = batch?.title ?? axString(e, kAXTitleAttribute)
+        let exactOld = appRecords.first(where: { CFEqual($0.element, e) })
         let r: AXRecord
-        if let old = records.values.first(where: {
-          $0.descriptor.pid == app.pid && CFEqual($0.element, e)
-        }) {
+        if let old = exactOld, active.contains(old.wid) || old.token != nil {
           // Keep the last good geometry: a busy app fails this read
           // during its own animations, and losing the record would
           // hand the window back to the engine as a new one.
           r = old
           refreshDescriptor(r, from: app)
-          if let frame = axFrame(e) { r.frame = frame }
-          r.title = axString(e, kAXTitleAttribute)
-          if let ms = axMinSize(e) { r.minSize = ms }
-        } else if let match = adoptStale(stale, adopted, e) {
+          if let frame = observedFrame { r.frame = frame }
+          r.title = observedTitle
+        } else if let frame = observedFrame,
+          let rebindWid = { () -> UInt64? in
+            let hasTabGroup = hasTabGroupByIndex[i] ?? axHasTabGroupChild(e)
+            guard hasTabGroup else { return nil }
+            let candidates = appRecords.compactMap { rec -> TabRebindCandidate? in
+              guard !reboundTabRecords.contains(rec.wid), !adopted.contains(rec.wid) else {
+                return nil
+              }
+              return TabRebindCandidate(
+                wid: rec.wid, frame: rec.frame,
+                active: active.contains(rec.wid),
+                replacedByTabSwitch: rec.tabSibling || staleWids.contains(rec.wid))
+            }
+            return tabContainerRebindWid(
+              newFrame: frame, hasTabGroup: hasTabGroup, candidates: candidates)
+          }(),
+          let tabMatch = records[rebindWid]
+        {
+          // Active tab switched within a native tab group (e.g. Ghostty):
+          // rebind the currently-active container record in place to the new
+          // active tab so its wid, workspace and tile slot stay intact with
+          // zero phantom window split or delayed re-tile.
+          r = tabMatch
+          reboundTabRecords.insert(r.wid)
+          adopted.insert(r.wid)
+          if let dup = exactOld, dup.wid != r.wid, dup.token == nil {
+            records.removeValue(forKey: dup.wid)
+          }
+          r.tabSibling = false
+          refreshDescriptor(r, from: app)
+          r.element = e
+          observeWindow(r)
+          r.frame = frame
+          r.title = observedTitle
+          r.absent = 0
+          r.orphanedAt = nil
+          r.awaitsReplacement = false
+          r.appAbsent = 0
+        } else if let old = exactOld {
+          r = old
+          refreshDescriptor(r, from: app)
+          if let frame = observedFrame { r.frame = frame }
+          r.title = observedTitle
+        } else if let match = adoptStale(
+          stale, adopted, e, knownTitle: observedTitle, knownFrame: observedFrame)
+        {
           r = match
           adopted.insert(r.wid)
           refreshDescriptor(r, from: app)
           r.element = e
-          AXUIElementSetMessagingTimeout(e, timeout)
           observeWindow(r)
-          if let frame = axFrame(e) { r.frame = frame }
-          r.title = axString(e, kAXTitleAttribute)
-          if let ms = axMinSize(e) { r.minSize = ms }
+          if let frame = observedFrame { r.frame = frame }
+          r.title = observedTitle
+          if r.minSize == nil, let ms = axMinSize(e) { r.minSize = ms }
           r.absent = 0
           r.orphanedAt = nil
           r.awaitsReplacement = false
@@ -656,36 +942,54 @@ final class AXStore {
           // The desktop is an AXScrollArea in Finder's window list.
           // Recording it would inflate same-PID/same-frame peers and
           // drop the real Finder window from every snapshot.
-          guard axListedAsWindow(e),
-            let frame = axFrame(e)
+          let role = batch?.role ?? axString(e, kAXRoleAttribute)
+          guard reportsAsWindowRole(role),
+            let frame = observedFrame
           else { continue }
-          r = AXRecord(nextID, e, app, frame)
+          r = AXRecord(nextID, e, app, frame, title: observedTitle, subrole: batch?.subrole)
           nextID += 1
           records[r.wid] = r
           r.minSize = axMinSize(e)
-          AXUIElementSetMessagingTimeout(e, timeout)
           observeWindow(r)
         }
         seen.insert(r.wid)
         r.absent = 0
         r.orphanedAt = nil
         r.awaitsReplacement = false
+        if nativeCapable {
+          // Same element, same CGWindowID for its lifetime. A failed read
+          // clears it rather than attaching a stale identity to a recycled
+          // element; the public PID+frame path still covers this scan.
+          r.cgWindowID = nativeSpaceReader.windowID(for: e)
+        }
+        if let mini = batch?.minimized {
+          minimizedReads[r.wid] = mini
+          r.lastMinimized = mini
+        }
         // Freeze eligibility while we own the window. It is hidden for
         // a non-visible workspace, and a minimized window reports
         // AXSubrole as AXDialog; recomputing would drop a standard
         // window that no longer looks settable, and the engine would
         // forget which workspace owns it.
         if r.token == nil {
-          if let subrole = axCopy(e, kAXSubroleAttribute) as? String { r.subrole = subrole }
+          if let subrole = batch?.subrole ?? (axCopy(e, kAXSubroleAttribute) as? String) {
+            r.subrole = subrole
+          }
         }
-        let eligibilityRead = windowEligibility(
-          e, subrole: r.subrole, accessory: app.accessory)
+        let eligibilityRead: Bool?
+        if let batch = batch {
+          eligibilityRead = windowEligibility(
+            e, batch: batch, subrole: r.subrole, accessory: app.accessory)
+        } else {
+          eligibilityRead = windowEligibility(
+            e, subrole: r.subrole, accessory: app.accessory)
+        }
         if r.token == nil {
           r.eligible = retainingWindowEligibility(previous: r.eligible,
             observed: eligibilityRead)
         }
         if scanReadiness(recordedLaunch: r.descriptor.launch, observedLaunch: app.launch,
-          frameReadable: axFrame(e) != nil, eligibilityKnown: eligibilityRead != nil) {
+          frameReadable: observedFrame != nil, eligibilityKnown: eligibilityRead != nil) {
           readsReady.insert(r.wid)
         }
       }
@@ -699,8 +1003,34 @@ final class AXStore {
     // element gets three scans for its replacement to be adopted above,
     // because display wake recycles every element at once and the
     // replacement may not appear in the very first scan after wake.
+    // Public window numbers let a window AX omits because it is on an
+    // inactive native Space be distinguished from one that closed.
+    let allCGIDs = nativeCapable ? cgAllApplicationWindowIDs() : nil
+    let cgQuery = cgVisibleFrames()
+    let cg = cgQuery ?? []
+    let cgExact = nativeCapable ? cgOnScreenWindows() : nil
+    // _AXUIElementGetWindow is the exact mapping; when it refuses an unusual
+    // element, a unique public PID + frame match still identifies the window
+    // so its Space is known. Ambiguity is never guessed at.
+    if nativeCapable, let exact = cgExact {
+      let mapped = matchMissingWindowIDs(
+        records.values.map {
+          WindowIdentityCandidate(
+            wid: $0.wid, pid: $0.descriptor.pid, frame: $0.frame, cgWindowID: $0.cgWindowID)
+        },
+        cg: exact.map {
+          CGWindowCandidate(cgWindowID: $0.0, pid: $0.1, frame: $0.2)
+        })
+      for (wid, windowID) in mapped { records[wid]?.cgWindowID = windowID }
+    }
     for (id, r) in Array(records) where !seen.contains(id) {
       guard succeeded.contains(r.descriptor.pid) else { continue }
+      if let cg = r.cgWindowID, allCGIDs?.contains(cg) == true {
+        // Still known to the WindowServer on some Space; AX just does not
+        // enumerate windows on a Space that is not active.
+        r.absent = 0
+        continue
+      }
       r.absent += 1
       guard r.absent >= 2 else { continue }
       if elementDestroyed(r) {
@@ -711,12 +1041,36 @@ final class AXStore {
         records.removeValue(forKey: id)
       }
     }
-    let cgQuery = cgVisibleFrames()
-    let cg = cgQuery ?? []
+    if nativeCapable, let spaceData = spaceData, !spaceData.isEmpty {
+      let targets = Array(records.values.filter { $0.cgWindowID != nil && !$0.tabSibling })
+      let ids = targets.compactMap(\.cgWindowID)
+      if let memberships = nativeSpaceReader.spaces(forWindows: ids),
+        memberships.count == targets.count
+      {
+        for (record, spaceIDs) in zip(targets, memberships) {
+          record.nativeSpaces = Set(spaceIDs)
+          record.nativeSpace = chooseNativeSpace(
+            spaceIDs, active: activeSpaces, normal: normalSpaceIDs)
+        }
+      } else {
+        nativeMembershipOK = false
+        if Date().timeIntervalSince(lastNativeSpaceFailureAt) > 30 {
+          lastNativeSpaceFailureAt = Date()
+          logMessage("Native Spaces: per-window Space membership failed; keeping the last world")
+        }
+      }
+    }
+    if nativeCapable {
+      // No CG identity means this scan cannot say which Space the window is
+      // on. Do not keep a stale answer: policy leaves unknown Spaces alone.
+      for record in records.values where record.cgWindowID == nil {
+        record.nativeSpaces = nil
+        record.nativeSpace = nil
+      }
+    }
     let now = ProcessInfo.processInfo.systemUptime
     let all = Array(records.values)
-    var minimizedReads: [UInt64: Bool] = [:]
-    for r in all {
+    for r in all where minimizedReads[r.wid] == nil {
       // Asking an app that just timed out for each window's minimized state
       // re-opens the same stall. Use the last observation; an unresponsive
       // app's windows are retained but never actionable.
@@ -726,13 +1080,41 @@ final class AXStore {
         r.lastMinimized = observed
       }
     }
-    let onScreenEligible = all.filter {
-      $0.eligible && !$0.tabSibling && $0.lastMinimized != true
+    // Only windows that could actually be on screen participate in same-frame
+    // peer counting. Excluding records absent from a successful AXWindows scan
+    // prevents an inactive native Space's stale record from colliding with a
+    // visible window on the active Space.
+    let onScreenEligible = all.filter { r in
+      guard r.eligible, !r.tabSibling, r.lastMinimized != true else { return false }
+      if r.token != nil && r.wantsHidden { return false }
+      if awaitingReplacement(r) { return false }
+      // A window whose Space is not the active one is not a same-frame peer
+      // of the window the user is looking at, even when the AX frames match.
+      if nativeCapable && spaceDataOK && nativeMembershipOK, let space = r.nativeSpace,
+        !activeSpaces.contains(space)
+      {
+        return false
+      }
+      if succeeded.contains(r.descriptor.pid) && !seen.contains(r.wid) { return false }
+      return true
+    }
+    let focusedWid: UInt64? = focusedWindow.flatMap { fw in
+      if let exact = onScreenEligible.first(where: { CFEqual($0.element, fw) }) {
+        return exact.wid
+      }
+      return onScreenEligible.first(where: { axSameWindow($0.element, fw) })?.wid
     }
     let byPid = Dictionary(grouping: onScreenEligible, by: { $0.descriptor.pid })
     var peerCount: [UInt64: Int] = [:]
+    var focusedInPeerGroup: [UInt64: Int] = [:]
     for group in byPid.values {
-      for r in group { peerCount[r.wid] = group.filter { $0.frame.near(r.frame) }.count }
+      for r in group {
+        let same = group.filter { $0.frame.near(r.frame) }
+        peerCount[r.wid] = same.count
+        if let fw = focusedWid {
+          focusedInPeerGroup[r.wid] = same.filter { $0.wid == fw }.count
+        }
+      }
     }
     let cgByPid = Dictionary(grouping: cg, by: { $0.0 })
     var result: [WindowInfo] = []
@@ -743,9 +1125,9 @@ final class AXStore {
       // Cmd-H takes an application's windows out of management, but one
       // observation is not enough: on wake macOS reports applications
       // hidden that are not, and dropping them here costs the workspace.
-      let listed = apps.contains {
-        $0.pid == r.descriptor.pid && abs($0.launch - r.descriptor.launch) < 0.01
-      }
+      let listed = appByPID[r.descriptor.pid].map {
+        abs($0.launch - r.descriptor.launch) < 0.01
+      } ?? false
       let hidden: Bool? = listed ? hiddenPIDs.contains(r.descriptor.pid) : nil
       r.hiddenGrace.observe(hidden.map { !$0 }, at: now)
       // A busy app can fail this read for one scan, typically during its
@@ -760,16 +1142,48 @@ final class AXStore {
         continue
       }
       let own = r.token != nil
+      let absentFromSpace = succeeded.contains(r.descriptor.pid) && !seen.contains(r.wid)
       // On-screen association uses public PID + bounds only. Ambiguous
-      // same-PID/same-frame windows across native Spaces are NOT touched.
+      // same-PID/same-frame windows across native Spaces are NOT touched,
+      // except when a single peer is confirmed as the active Space's focused window.
       let peers = peerCount[r.wid] ?? 0
-      let visible = (cgByPid[r.descriptor.pid] ?? []).filter { cgMatchesAXFrame(r.frame, $0.1) }
-        .count
+      let visible = absentFromSpace ? 0 : (cgByPid[r.descriptor.pid] ?? []).filter {
+        cgMatchesAXFrame(r.frame, $0.1)
+      }.count
+      let rawAmbiguous = peers > 1 && visible < peers
+      let focusResolves = rawAmbiguous && resolvesSameFrameAmbiguity(
+        focused: focusedWid == r.wid,
+        uniqueFocusedInPeerGroup: (focusedInPeerGroup[r.wid] ?? 0) == 1,
+        visible: visible, peers: peers)
+      // Exact identity replaces the public same-frame guess. A window whose
+      // CGWindowID is on the active Space is visible; one on another Space is
+      // retained but never actionable. If this generation's Space read
+      // failed, a window with a previously known Space is retained with no
+      // mutations until a later read confirms it.
+      // Space membership is the proof of existence here: a closed window has
+      // an empty membership, while an off-Space window keeps its ID even if
+      // the on-screen CG list does not mention it.
+      let nativeKnown = nativeCapable && spaceDataOK && nativeMembershipOK
+        && r.nativeSpace != nil
+      let onActiveNativeSpace: Bool? = nativeKnown
+        ? activeSpaces.contains(r.nativeSpace!) : nil
+      let nativeReadIncomplete = nativeCapable && r.nativeSpace != nil
+        && (!spaceDataOK || !nativeMembershipOK)
+      let isAmbiguous = nativeKnown ? false : rawAmbiguous && !focusResolves
       // visible==0 is normally another Space. Chrome withholds CGWindow
       // metadata instead, and AX already hides its other-Space windows.
-      let onScreen = cgOnScreenEvidence(querySucceeded: cgQuery != nil,
-        visible: visible, peers: peers,
-        omitsMetadata: bundleOmitsOnScreenCGWindows(r.descriptor.bundle))
+      let onScreen: Bool?
+      if let onActiveNativeSpace = onActiveNativeSpace {
+        onScreen = onActiveNativeSpace
+      } else if absentFromSpace {
+        onScreen = cgQuery == nil ? nil : false
+      } else if focusResolves {
+        onScreen = true
+      } else {
+        onScreen = cgOnScreenEvidence(querySucceeded: cgQuery != nil,
+          visible: visible, peers: peers,
+          omitsMetadata: bundleOmitsOnScreenCGWindows(r.descriptor.bundle))
+      }
       r.screenGrace.observe(onScreen, at: now)
       // The on-screen match decides which windows may be *admitted*: an
       // ambiguous one across native Spaces is never touched. Retaining a
@@ -787,8 +1201,9 @@ final class AXStore {
         minimized: mini, hidden: hidden, onScreen: onScreen,
         readsReady: readsReady.contains(r.wid) && observedMini != nil,
         hiddenGrace: r.hiddenGrace, screenGrace: r.screenGrace, now: now,
-        ambiguous: peers > 1 && visible < peers,
-        unresponsive: unresponsivePIDs.contains(r.descriptor.pid))
+        ambiguous: isAmbiguous,
+        unresponsive: unresponsivePIDs.contains(r.descriptor.pid),
+        onActiveSpace: onActiveNativeSpace ?? (nativeReadIncomplete ? false : nil))
       r.visibilityReason = decision.reason
       guard decision.retained else {
         if !mini && visible > 0 { ambiguous += 1 }
@@ -796,14 +1211,17 @@ final class AXStore {
       }
       if decision.actionable { actionable.insert(r.wid) }
       // Keep WM-owned minimized windows; user-minimized windows are excluded.
+      let onDisplay = r.nativeSpace.flatMap { displayBySpace[$0] }
+        ?? bestDisplay(for: r.frame, in: displays)
       result.append(
         WindowInfo(
           wid: r.wid, pid: r.descriptor.pid, app: r.descriptor.name,
           bundle: r.descriptor.bundle, titleText: r.title,
-          onDisplay: bestDisplay(for: r.frame, in: displays),
+          onDisplay: onDisplay,
           frame: r.frame, minimized: mini, ownedHidden: own,
           subrole: r.subrole.isEmpty ? "AXStandardWindow" : r.subrole,
-          accessory: r.descriptor.accessory))
+          accessory: r.descriptor.accessory, space: r.nativeSpace,
+          cgWindowID: r.cgWindowID))
     }
     if ambiguous > 0 && Date().timeIntervalSince(lastAmbiguityWarning) > 30 {
       logMessage(
@@ -837,7 +1255,7 @@ final class AXStore {
     active = next
     // Reconcile ownership only after this scan establishes safe mutation evidence.
     for r in records.values where actionable.contains(r.wid) && r.token != nil {
-      guard let currentMini = axMinimizedRead(r.element) else { continue }
+      guard let currentMini = minimizedReads[r.wid] ?? axMinimizedRead(r.element) else { continue }
       if !r.wantsHidden, Date().timeIntervalSince(r.restoreRequestedAt) > 0.12 {
         if currentMini {
           r.restoreRequestedAt = Date()
@@ -856,16 +1274,28 @@ final class AXStore {
     }
     var focused: UInt64?
     var fullScreen = false
-    if let window = focusedAXWindow() {
+    if let window = focusedWindow {
       fullScreen = axBool(window, "AXFullScreen")
-      focused =
-        all.first(where: {
-          active.contains($0.wid) && $0.lastMinimized != true && axSameWindow($0.element, window)
-        })?.wid
+      if let fw = focusedWid, active.contains(fw) {
+        focused = fw
+      } else {
+        focused =
+          all.first(where: {
+            active.contains($0.wid) && $0.lastMinimized != true && CFEqual($0.element, window)
+          })?.wid
+          ?? all.first(where: {
+            active.contains($0.wid) && $0.lastMinimized != true && axSameWindow($0.element, window)
+          })?.wid
+      }
     }
     // The helper's own border panels sit at application levels too.
     let me = ProcessInfo.processInfo.processIdentifier
-    let stack = observedStack(cg.filter { $0.0 != me }, windows: result)
+    let stack: [StackEntry]
+    if nativeCapable, let exact = cgExact {
+      stack = observedStackWithIDs(exact.filter { $0.1 != me }, windows: result)
+    } else {
+      stack = observedStack(cg.filter { $0.0 != me }, windows: result)
+    }
     if !fullScreen {
       raiseCoveredFloats(focused: focused, stack: stack)
       // The user works on the display their focused window is on; overlays
@@ -889,7 +1319,8 @@ final class AXStore {
     }
     return ScanResult(
       windows: result, focused: focused, nativeFullScreen: fullScreen, stack: stack,
-      metrics: metrics)
+      metrics: metrics, nativeSpaces: reportNative,
+      spaces: reportNative ? spaceData : nil)
   }
   private func windowAt(_ point: CGPoint) -> AXRecord? {
     // Managed windows live inside a display's usable area. A point on the
@@ -1359,8 +1790,14 @@ final class AXStore {
     actionFirstSeen = [:]
     actionFrom = [:]
     pendingAck = nil
-    // A new epoch is real input: retry each window immediately.
-    for r in records.values { r.backoff.reset() }
+    // A new epoch is real input: retry each window immediately and clear
+    // stale cross-Space visibility graces so returning windows start fresh.
+    for r in records.values {
+      r.backoff.reset()
+      r.screenGrace = VisibilityGrace()
+      r.hiddenGrace = VisibilityGrace()
+      r.tabSibling = false
+    }
   }
 
   // A new bridge has no valid old AX handles. Reattach only by an unambiguous

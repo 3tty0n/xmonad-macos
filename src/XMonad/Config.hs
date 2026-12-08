@@ -32,6 +32,7 @@ defaultConfig = XConfig
   , normalBorderColor = "#dddddd"
   , focusFollowsMouse = True
   , mouseBindings = defaultMouse
+  , nativeSpaces = False
   }
 
 defaultMouse :: XConfig Layout -> M.Map (KeyMask, Button) MouseAction

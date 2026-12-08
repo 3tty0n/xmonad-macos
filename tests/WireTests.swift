@@ -283,8 +283,92 @@ import Foundation
         TabCandidate(frame: frame, hasTabGroup: false),
       ]) == [2],
       "a tab sibling is matched to its own container, not every tab group")
+    check(
+      tabSiblingIndices([
+        TabCandidate(frame: frame, hasTabGroup: true),
+        TabCandidate(frame: frame, hasTabGroup: true, isFocused: true),
+      ]) == [0],
+      "multiple same-frame AXTabGroup tabs pick the focused tab as container")
+    check(
+      tabSiblingIndices([
+        TabCandidate(frame: frame, hasTabGroup: true),
+        TabCandidate(frame: frame, hasTabGroup: true, isMain: true),
+        TabCandidate(frame: frame, hasTabGroup: true, isTracked: true),
+      ]) == [0, 2],
+      "same-frame AXTabGroup tabs prefer main over tracked over frontmost")
+    check(
+      tabSiblingIndices([
+        TabCandidate(frame: frame, hasTabGroup: true),
+        TabCandidate(frame: frame, hasTabGroup: true),
+      ]) == [1],
+      "same-frame AXTabGroup tabs fall back to the first container")
+    let slightlyOffset = Rect(x: frame.x + 2, y: frame.y + 3, width: frame.width, height: frame.height)
+    check(
+      tabSiblingIndices([
+        TabCandidate(frame: frame, hasTabGroup: true),
+        TabCandidate(frame: slightlyOffset, hasTabGroup: false),
+      ]) == [1],
+      "tab sibling within 4pt tolerance is still matched to its container")
+    check(
+      resolvesSameFrameAmbiguity(focused: true, uniqueFocusedInPeerGroup: true, visible: 1, peers: 2),
+      "focused peer resolves cross-Space same-frame ambiguity when visible")
+    check(
+      !resolvesSameFrameAmbiguity(focused: false, uniqueFocusedInPeerGroup: true, visible: 1, peers: 2),
+      "unfocused peer in same-frame group stays conservatively excluded")
+    check(
+      !resolvesSameFrameAmbiguity(focused: true, uniqueFocusedInPeerGroup: false, visible: 1, peers: 2),
+      "non-unique focus claim does not resolve ambiguity")
+    check(
+      !resolvesSameFrameAmbiguity(focused: true, uniqueFocusedInPeerGroup: true, visible: 0, peers: 2),
+      "zero visible CG frames never resolves ambiguity")
+    check(
+      tabContainerRebindWid(
+        newFrame: frame, hasTabGroup: true,
+        candidates: [
+          TabRebindCandidate(wid: 2, frame: frame, active: true, replacedByTabSwitch: true),
+          TabRebindCandidate(wid: 5, frame: frame, active: false, replacedByTabSwitch: false),
+        ]) == 2,
+      "switching to another tab rebinds the currently active container wid in place")
+    let withTabBar = Rect(x: frame.x, y: frame.y, width: frame.width, height: frame.height - 28)
+    check(
+      tabContainerRebindWid(
+        newFrame: withTabBar, hasTabGroup: true,
+        candidates: [
+          TabRebindCandidate(wid: 2, frame: frame, active: true, replacedByTabSwitch: true),
+        ]) == 2,
+      "opening a tab that adds a tab bar still rebinds the active container")
+    check(
+      tabContainerRebindWid(
+        newFrame: frame, hasTabGroup: false,
+        candidates: [
+          TabRebindCandidate(wid: 2, frame: frame, active: true, replacedByTabSwitch: true),
+        ]) == nil,
+      "window without AXTabGroup does not trigger tab container rebind")
+    check(
+      tabContainerRebindWid(
+        newFrame: frame, hasTabGroup: true,
+        candidates: [
+          TabRebindCandidate(wid: 2, frame: frame, active: true, replacedByTabSwitch: false),
+        ]) == nil,
+      "new independent window while original stays active does not rebind")
+    check(
+      tabContainerRebindWid(
+        newFrame: frame, hasTabGroup: true,
+        candidates: [
+          TabRebindCandidate(wid: 2, frame: frame, active: false, replacedByTabSwitch: true),
+        ]) == nil,
+      "inactive cross-Space record is never rebound")
+    check(
+      tabContainerRebindWid(
+        newFrame: frame, hasTabGroup: true,
+        candidates: [
+          TabRebindCandidate(wid: 2, frame: frame, active: true, replacedByTabSwitch: true),
+          TabRebindCandidate(wid: 3, frame: frame, active: true, replacedByTabSwitch: true),
+        ]) == nil,
+      "ambiguous multiple active candidates stay conservative")
   }
   static func main() throws {
+    spaceChecks()
     visibilityChecks()
     appScanBackoffChecks()
     tabSiblingChecks()
@@ -778,6 +862,129 @@ import Foundation
     }
     try bundledInstallChecks()
     print("PASS: \(count) portable Swift checks")
+  }
+  static func spaceChecks() {
+    let spaces = [
+      NativeSpaceInfo(id: 900, type: 0), NativeSpaceInfo(id: 901, type: 0),
+      NativeSpaceInfo(id: 950, type: 4),
+    ]
+    let display = NativeSpaceDisplay(display: 10, current: 901, spaces: spaces)
+    check(normalNativeSpaces(display).map(\.id) == [900, 901],
+          "only ordinary Spaces are bindable")
+    check(activeNativeSpaceIDs([display]) == [901], "the active Space is the current one")
+    check(chooseNativeSpace([900, 901], active: [901], normal: [900, 901]) == 901,
+          "a multi-Space window prefers the active Space")
+    check(chooseNativeSpace([950, 900], active: [], normal: [900]) == 900,
+          "a multi-Space window falls back to an ordinary Space")
+    check(chooseNativeSpace([950], active: [], normal: []) == 950,
+          "an unrecognised membership still yields an ID")
+    check(nativeSpaceSwitchIndex(target: 900, display: display) == 1,
+          "the first ordinary Space maps to Control-1")
+    check(nativeSpaceSwitchIndex(target: 901, display: display) == 2,
+          "the second ordinary Space maps to Control-2")
+    check(nativeSpaceSwitchIndex(target: 950, display: display) == nil,
+          "a fullscreen Space has no workspace shortcut")
+    let ordered = orderNativeSpaces(
+      [NativeSpaceDisplay(display: 20, current: 2, spaces: []),
+       NativeSpaceDisplay(display: 10, current: 1, spaces: [])],
+      displays: [DisplayInfo(display: 10, usable: Rect(x: 0, y: 0, width: 10, height: 10)),
+                 DisplayInfo(display: 20, usable: Rect(x: 10, y: 0, width: 10, height: 10))])
+    check(ordered.map(\.display) == [10, 20], "Spaces follow the display order")
+    check(orderNativeSpaces([display], displays: []) == [display],
+          "an unlisted display keeps its Space entry")
+
+    func window(_ wid: UInt64, _ pid: Int32, _ frame: Rect) -> WindowInfo {
+      WindowInfo(wid: wid, pid: pid, app: "a", bundle: "b", titleText: "t", onDisplay: 1,
+                 frame: frame, minimized: false, ownedHidden: false)
+    }
+    let frame = Rect(x: 0, y: 0, width: 400, height: 300)
+    var hidden = window(1, 10, frame)
+    hidden.cgWindowID = 100
+    hidden.space = 900
+    var visible = window(2, 10, frame)
+    visible.cgWindowID = 200
+    visible.space = 901
+    let stack = observedStackWithIDs([(200, 10, frame), (100, 10, frame)],
+                                     windows: [hidden, visible])
+    check(stack.map(\.wid) == [2, 1],
+          "exact CGWindowIDs distinguish same-PID/same-frame windows")
+    let unmatched = window(3, 10, Rect(x: 10, y: 10, width: 400, height: 300))
+    let fallback = observedStackWithIDs([(999, 10, unmatched.frame)],
+                                        windows: [unmatched])
+    check(fallback.map(\.wid) == [3], "an unknown CGWindowID falls back to PID and frame")
+
+    let identified = matchMissingWindowIDs(
+      [WindowIdentityCandidate(wid: 1, pid: 10, frame: frame, cgWindowID: 100),
+       WindowIdentityCandidate(wid: 2, pid: 10, frame: frame, cgWindowID: nil)],
+      cg: [CGWindowCandidate(cgWindowID: 100, pid: 10, frame: frame),
+           CGWindowCandidate(cgWindowID: 200, pid: 10, frame: frame)])
+    check(identified == [2: 200],
+          "a missing CGWindowID takes the unclaimed public match, never the known one")
+    let ambiguousID = matchMissingWindowIDs(
+      [WindowIdentityCandidate(wid: 1, pid: 10, frame: frame, cgWindowID: nil)],
+      cg: [CGWindowCandidate(cgWindowID: 100, pid: 10, frame: frame),
+           CGWindowCandidate(cgWindowID: 200, pid: 10, frame: frame)])
+    check(ambiguousID.isEmpty, "two equally good public matches stay unidentified")
+    let exactID = matchMissingWindowIDs(
+      [WindowIdentityCandidate(wid: 1, pid: 10, frame: frame, cgWindowID: nil)],
+      cg: [CGWindowCandidate(cgWindowID: 100, pid: 10,
+                             frame: Rect(x: 20, y: 20, width: 400, height: 300)),
+           CGWindowCandidate(cgWindowID: 200, pid: 10, frame: frame)])
+    check(exactID == [1: 200], "an exact public frame wins over a loose candidate")
+
+    let grace = VisibilityGrace()
+    let active = windowVisibilityDecision(
+      known: true, owned: false, orphaned: false, minimized: false, hidden: false,
+      onScreen: nil, readsReady: true, hiddenGrace: grace, screenGrace: grace,
+      now: 0, onActiveSpace: true)
+    check(active.retained && active.actionable, "an active-Space window is actionable")
+    let inactive = windowVisibilityDecision(
+      known: true, owned: false, orphaned: false, minimized: false, hidden: false,
+      onScreen: nil, readsReady: true, hiddenGrace: grace, screenGrace: grace,
+      now: 0, onActiveSpace: false)
+    check(inactive.retained && !inactive.actionable && inactive.reason == "native-space-inactive",
+          "an inactive-Space window is retained but never mutated")
+    let gone = windowVisibilityDecision(
+      known: false, owned: false, orphaned: false, minimized: false, hidden: nil,
+      onScreen: nil, readsReady: false, hiddenGrace: grace, screenGrace: grace,
+      now: 0, onActiveSpace: false)
+    check(!gone.retained, "an unread inactive-Space window is not invented")
+    let mini = windowVisibilityDecision(
+      known: true, owned: false, orphaned: false, minimized: true, hidden: false,
+      onScreen: nil, readsReady: true, hiddenGrace: grace, screenGrace: grace,
+      now: 0, onActiveSpace: false)
+    check(!mini.retained, "a user-minimized window still leaves management")
+    let unready = windowVisibilityDecision(
+      known: true, owned: false, orphaned: false, minimized: false, hidden: false,
+      onScreen: nil, readsReady: false, hiddenGrace: grace, screenGrace: grace,
+      now: 0, onActiveSpace: true)
+    check(unready.retained && !unready.actionable,
+          "an active-Space window with a failed AX read is retained but not mutated")
+
+    let snapshot = Snapshot(
+      generation: 3, epoch: 1, screens: [], windows: [visible], focused: 2, restore: nil,
+      nativeSpaces: true, spaces: [display])
+    let encoded = try! JSONSerialization.jsonObject(
+      with: JSONEncoder().encode(snapshot)) as! [String: Any]
+    check(encoded["nativeSpaces"] as? Bool == true && encoded["spaces"] != nil,
+          "a native-Spaces snapshot carries the world")
+    let planJSON = """
+      {"type":"plan","generation":3,"epoch":1,"frames":[],"hide":[],"focus":null,
+       "workspace":"2","layout":"Tall","checkpoint":{},"activateSpace":{"display":10,"space":901}}
+      """
+    let plan = try! JSONDecoder().decode(Plan.self, from: Data(planJSON.utf8))
+    check(plan.activateSpace == SpaceSwitch(display: 10, space: 901),
+          "a plan can ask for a forwarded native Space switch")
+    let configureJSON = """
+      {"type":"configure","protocol":1,"keys":[],"mouseMask":8,
+       "mouse":[{"mask":8,"button":1,"action":"move"}],"nativeSpaces":true}
+      """
+    let message = try! JSONDecoder().decode(EngineMessage.self, from: Data(configureJSON.utf8))
+    if case .configure(_, _, _, let look) = message {
+      check(look.nativeSpaces, "configure opts in to native Spaces")
+    } else {
+      check(false, "configure message decoded as something else")
+    }
   }
   static func visibilityChecks() {
     check(cgOnScreenEvidence(querySucceeded: false, visible: 0, peers: 1,

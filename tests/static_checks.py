@@ -72,7 +72,30 @@ check('borderPin' in app and 'plan.focus' in app,
       'Focus border pins only to an explicit focus request, not every plan')
 check('borderRest' not in app and 'rest.isEmpty ?' not in app,
       'Empty overlay rest must clear unfocused borders instead of reusing the last workspace')
-check('_AXUIElementGetWindow' not in ax and not re.search(r'\b_?(?:CGS|SLS)[A-Z]\w*\s*\(', ax),'Private API introduced')
+# Private symbols are allowed only in the opt-in, dynamically loaded,
+# read-only native-Spaces reader. Comments in Accessibility.swift may name
+# them; calls may not appear there.
+ax_code = re.sub(r'//[^\n]*', '', ax)
+check('_AXUIElementGetWindow' not in ax_code
+      and not re.search(r'\b_?(?:CGS|SLS)[A-Z]\w*\s*\(', ax_code),
+      'Private API introduced outside NativeSpaces.swift')
+spaces=root/'native/NativeSpaces.swift'
+check(spaces.is_file(), 'Native Spaces reader missing')
+space_code=spaces.read_text()
+check('dlopen' in space_code and 'dlsym' in space_code,
+      'Private Space symbols must be resolved at runtime, not linked')
+check('_AXUIElementGetWindow' in space_code
+      and 'CGSCopyManagedDisplaySpaces' in space_code
+      and 'CGSCopySpacesForWindows' in space_code,
+      'Native Spaces reader is missing a read-only symbol')
+check(not re.search(r'\bCGS\w*(?:Set|Move|Add|Remove)\w*\s*\(', space_code),
+      'Native Spaces integration must stay read-only')
+check('CGSManagedDisplaySet' not in space_code and 'CGSSpaceSet' not in space_code,
+      'Native Spaces integration must not call a private setter')
+check('native/NativeSpaces.swift' in (root/'scripts/build-native.sh').read_text(),
+      'Native build omits the read-only Spaces reader')
+check('look.nativeSpaces' in app,
+      'Native Spaces must be opt-in through the configure handshake')
 engine=(root/'src/XMonad/MacOS/Engine.hs').read_text()
 check('pendingFocus' in engine and 'AckEvent' in engine,'Focus requests use action ids and native acks')
 check('rescreenWith' in engine,'Display affinity survives reconnects')

@@ -37,6 +37,10 @@ main = xmonad
         -- onto a window focuses it, and a keyboard focus change brings the
         -- pointer to the centre of the window it landed on.
         , focusFollowsMouse = False
+        -- Opt-in: bind native Mission Control Spaces to workspaces one-to-one
+        -- instead of paging windows off-screen. Read-only, falls back to the
+        -- virtual workspaces above. See docs/SPACES.md.
+        -- , nativeSpaces = True
         , logHook = updatePointer (0.5, 0.5) (0, 0)
             >> broadcastMessage (SetMosaicResizeFactor (103/100))
             >> sendMessage RepairMosaicWeights -- one-time repair of old saved shares

@@ -41,8 +41,11 @@ hotplug or mixed Retina.
 - Earlier desktop run: macOS 26.6.2, arm64, GHC 9.12.3, cabal 3.18.1.0,
   Swift 6.2. Handshake, tiling, `M-0`, Finder hide/restore, recompile/restart
   and quit were confirmed.
-- Latest local checks: `make check` and `make build` passed; 445 Swift checks,
-  571 static checks, Haskell tests and NDJSON integration.
+- Latest local checks (2026-12-08): `make check` and `make build` passed
+  (with a workspace-local cabal index/store because this session could not
+  write the user's cabal cache); 486 portable Swift checks, 582 static checks,
+  the Haskell core tests (including the new `SpaceTests`) and the NDJSON
+  integration.
 - 2026-12-01: overlay/always-in-front policy (system dialogs, accessory
   panels, `alwaysOnTop` config) built and installed; `xmonadctl self-test`
   and recompile confirmed. Desktop verification of covered-overlay lifting
@@ -68,18 +71,32 @@ hotplug or mixed Retina.
   (native tab group), the helper managed exactly one container. Switching from
   the single-Ghostty workspace to workspace 3 parked it off-screen and switching
   back restored it at its original frame. The extra test tab was closed.
+- 2026-12-08: opt-in read-only native Spaces (docs/SPACES.md Option A). A
+  standalone probe on macOS 26.6.2 confirmed that SkyLight is loadable from
+  the dyld shared cache, that `CGSMainConnectionID`,
+  `CGSCopyManagedDisplaySpaces`, `CGSCopySpacesForWindows` and
+  `_AXUIElementGetWindow` resolve, that display UUIDs map to
+  `CGDirectDisplayID`s, and that a window's Space membership correlates with
+  its AX window. The built helper's `--diagnose` reports
+  `nativeSpaces.available: true` on the same machine. The helper and engine
+  build with the mode; the Space binding,
+  follow, no-hide and plan-switch rules are unit-tested with fake snapshots.
+  No desktop session was started with `nativeSpaces = True`: Space switching,
+  shortcut forwarding, minimize-free restore and multi-display following are
+  **not** desktop-verified.
 - Recent regressions covered: transient AX eligibility reads, Settings focus
   takeover, popup-role classification and queued-hover invalidation. The log
   showed a known window briefly leaving with `eligible=false` and returning
   with the same handle. Desktop reproduction/verification remains outstanding.
 
 **Not desktop-verified:** hotplug, mixed Retina, native Space transitions,
-the 8s wedged-AX-queue exit path, crash injection between journal write and
-minimize confirmation, Magnifier, BoringWindows, NamedScratchpad, NoBorders,
-Settings/popup focus fixes, transient-read workspace/stack stability,
-floating-drag overlay repaint, the real Box Drive panel (the synthetic
-accessory fixture is covered), and every native fix below. Automated success
-does not establish these.
+the opt-in native-Spaces mode (Space follow, shortcut forwarding, no-minimize
+restore, multi-display binding), the 8s wedged-AX-queue exit path, crash
+injection between journal write and minimize confirmation, Magnifier,
+BoringWindows, NamedScratchpad, NoBorders, Settings/popup focus fixes,
+transient-read workspace/stack stability, floating-drag overlay repaint, the
+real Box Drive panel (the synthetic accessory fixture is covered), and every
+native fix below. Automated success does not establish these.
 
 The accessory path was observed once on the desktop: Box Drive's search panel
 entered the snapshot with `accessory=true`, was floated at its own frame (no
@@ -130,6 +147,10 @@ display and Stage Manager off. TCC permission requires interactive consent.
 | Bad `M-q` | Old engine keeps running |
 | Kill helper / `xmonad recover` | Restores WM-owned hides |
 | Space switch / display wake | Rejects stale plans; preserves surviving workspace state |
+| `nativeSpaces = True` + trackpad Space switch | The display shows that Space's bound workspace; windows on the old Space stay put, with no unminimize animation |
+| `nativeSpaces` + `M-2` / `M-1` | Forwards Control-2/1; the view switch completes; with the shortcut disabled the log says so and the view returns after ~3s |
+| `nativeSpaces` + `M-S-2` | The window returns to its Space's workspace; bridge.log records the read-only refusal |
+| `nativeSpaces` + fullscreen Space | Tiling is suspended while the fullscreen Space is active and resumes on return |
 | Native full-screen | Suspends tiling |
 | Temporary AX timeout | Does not re-adopt known windows or change their stack/workspace |
 

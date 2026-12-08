@@ -29,6 +29,7 @@ import PlaceTests (runPlaceTests)
 import RefocusLastTests (runRefocusLastTests)
 import ResizableThreeColTests (runResizableThreeColTests)
 import SpawnOnTests (runSpawnOnTests)
+import SpaceTests (runSpaceTests)
 import MouseResizableTileTests (runMouseResizableTileTests)
 import TwoPanePersistentTests (runTwoPanePersistentTests)
 import WorkspaceNamesTests (runWorkspaceNamesTests)
@@ -96,9 +97,9 @@ displays :: [DisplayInfo]
 displays=[DisplayInfo 10 (Rectangle 0 24 1000 800),DisplayInfo 20 (Rectangle (-1000) 24 1000 800)]
 wi :: Window -> Int -> WindowInfo
 wi w d=WindowInfo w 123 "Terminal" "com.apple.Terminal" (show w) d
-  (Rectangle (if d==10 then 0 else -1000) 24 500 800) False False "AXStandardWindow" False
+  (Rectangle (if d==10 then 0 else -1000) 24 500 800) False False "AXStandardWindow" False Nothing Nothing
 snapshot :: Snapshot
-snapshot=Snapshot 1 1 displays [wi 1 10,wi 2 10,wi 3 20] (Just 1) Nothing
+snapshot=Snapshot 1 1 displays [wi 1 10,wi 2 10,wi 3 20] (Just 1) Nothing False Nothing
 initial :: XState
 initial=initialState cfg displays
 conf :: XConf
@@ -806,6 +807,7 @@ main = do
   runRefocusLastTests
   runWorkspaceNamesTests
   runSpawnOnTests
+  runSpaceTests
   runTwoPanePersistentTests
   runMouseResizableTileTests
   testUpdatePointer

@@ -1,0 +1,303 @@
+{-# LANGUAGE OverloadedStrings #-}
+module SpaceTests (runSpaceTests) where
+import XMonad
+import XMonad.MacOS.Engine (initialState, makePlan, reconcile, checkpoint, restoreCheckpoint)
+import XMonad.MacOS.Protocol (InputEvent(..), Plan(..), Snapshot(..), SpaceSwitch(..), Placement(..))
+import XMonad.MacOS.Spaces
+import XMonad.Layout.Minimize (minimize, MinimizeMsg(..))
+import XMonad.Operations (sendMessage, windows)
+import qualified XMonad.StackSet as W
+import qualified Data.Map.Strict as M
+import qualified Data.Set as S
+import Control.Monad (unless)
+import Data.Aeson (Value(..), eitherDecode, encode)
+import qualified Data.ByteString.Lazy.Char8 as BL
+import qualified Data.Aeson.KeyMap as KM
+import Data.List (sort)
+
+check :: String -> Bool -> IO ()
+check name ok = unless ok $ ioError $ userError ("FAIL: " ++ name)
+
+screen :: Rectangle
+screen = Rectangle 0 0 1200 800
+screen2 :: Rectangle
+screen2 = Rectangle 1200 0 800 800
+
+cfg :: XConfig Layout
+cfg = def { layoutHook = Layout (Tall 1 0 0.5 :: Tall Window)
+          , workspaces = ["1","2","3"]
+          , nativeSpaces = True }
+
+conf :: XConf
+conf = XConf cfg
+
+spaces :: Integer -> [DisplaySpaces]
+spaces current =
+  [ DisplaySpaces 10 (fromIntegral current)
+      [SpaceInfo 900 0, SpaceInfo 901 0, SpaceInfo 902 0] ]
+
+wi :: Window -> Maybe SpaceId -> WindowInfo
+wi w sid = wiAt 10 (Rectangle 0 0 600 800) w sid
+
+wiAt :: Int -> Rectangle -> Window -> Maybe SpaceId -> WindowInfo
+wiAt d r w sid = WindowInfo w 123 "Terminal" "com.apple.Terminal" (show w) d
+  r False False "AXStandardWindow" False sid Nothing
+
+snap :: Int -> Integer -> [WindowInfo] -> Snapshot
+snap g current ws = Snapshot g 1 [DisplayInfo 10 screen] ws (Just 1) Nothing
+  True (Just (spaces current))
+
+st0 :: XState
+st0 = initialState cfg [DisplayInfo 10 screen]
+
+planOf :: XState -> IO Plan
+planOf s = fst <$> runX conf s makePlan
+
+runSpaceTests :: IO ()
+runSpaceTests = do
+  -- Binding: current Space keeps its display's tag; the rest take the next
+  -- free configured tag, and existing bindings stay put across a reorder.
+  let shown = M.fromList [(10, "1")]
+      ds = spaces 900
+      b = bindSpaces ["1","2","3"] shown M.empty ds
+  check "the current Space binds to the tag already on its display"
+    (M.lookup 900 b == Just "1")
+  check "the next Space takes the next free configured tag"
+    (M.lookup 901 b == Just "2" && M.lookup 902 b == Just "3")
+  check "binding a reordered Space list keeps existing Space IDs"
+    (bindSpaces ["1","2","3"] shown b
+       [DisplaySpaces 10 902 [SpaceInfo 902 0, SpaceInfo 900 0, SpaceInfo 901 0]]
+       == b)
+  check "a new Space takes the next free tag when the current tag is taken"
+    (M.lookup 901 (bindSpaces ["1"] (M.fromList [(10,"1")]) M.empty
+       [DisplaySpaces 10 900 [SpaceInfo 900 0, SpaceInfo 901 0]])
+       == Just "_space_901")
+  check "only ordinary user Spaces are bound"
+    (M.keys (bindSpaces ["1"] (M.fromList [(10,"1")]) M.empty
+       [DisplaySpaces 10 900 [SpaceInfo 900 0, SpaceInfo 950 4]])
+       == [900])
+  check "two displays keep their own shown tags"
+    (let two = bindSpaces ["1","3"] (M.fromList [(10,"1"),(20,"3")]) M.empty
+           [DisplaySpaces 10 900 [SpaceInfo 900 0],
+            DisplaySpaces 20 910 [SpaceInfo 910 0]]
+     in M.lookup 900 two == Just "1" && M.lookup 910 two == Just "3")
+  check "an unobserved display keeps its tag reserved"
+    (let one = bindSpaces ["1","2","3"] (M.fromList [(10,"1"),(20,"2")]) M.empty
+           [DisplaySpaces 10 900 [SpaceInfo 900 0, SpaceInfo 901 0]]
+     in M.lookup 900 one == Just "1" && M.lookup 901 one == Just "3")
+  check "a destroyed Space loses its binding"
+    (M.keys b == [900,901,902]
+      && M.keys (bindSpaces ["1","2","3"] shown b
+           [DisplaySpaces 10 900 [SpaceInfo 900 0]]) == [900])
+
+  -- Following: each display shows the workspace bound to its active Space.
+  let ws0 = windowset st0
+      followed = assignScreenTags (M.fromList [(10, "2")]) ws0
+  check "following a Space shows its bound workspace"
+    (W.currentTag followed == "2")
+  check "the focused screen identity does not change when following"
+    (W.screen (W.current followed) == W.screen (W.current ws0))
+  check "the displaced workspace becomes hidden"
+    (sort (map W.tag (W.hidden followed)) == ["1","3"])
+  check "desiredSpaces reads the bound Space of the shown workspace"
+    (desiredSpaces (M.fromList [(900,"1"),(901,"2")]) followed == S.singleton 901)
+
+  -- A Space switch (epoch bump) follows to the new active Space and reports
+  -- only windows on it, while nothing on the old Space is hidden.
+  (_, s1) <- runX conf st0 (reconcile (snap 1 900 [wi 1 (Just 900), wi 2 (Just 901), wi 3 (Just 901)]))
+  check "a window joins the workspace bound to its Space"
+    (W.findTag 2 (windowset s1) == Just "2")
+  check "the active Space's workspace is on screen"
+    (W.currentTag (windowset s1) == "1")
+  p1 <- planOf s1
+  check "the plan places only windows on the active Space"
+    (map (\(Placement w _) -> w) (planFrames p1) == [1])
+  check "windows on an inactive Space are never parked or minimized"
+    (planHide p1 == [])
+  check "a matched active Space needs no forwarded switch" (planActivateSpace p1 == Nothing)
+
+  (_, s2) <- runX conf s1 (reconcile (snap 2 901 [wi 1 (Just 900), wi 2 (Just 901), wi 3 (Just 901)]))
+  check "following the switched Space changes the workspace"
+    (W.currentTag (windowset s2) == "2")
+  p2 <- planOf s2
+  check "after the switch only the destination Space's windows are placed"
+    (sort (map (\(Placement w _) -> w) (planFrames p2)) == [2,3])
+  check "the plan still hides nothing after a Space switch"
+    (planHide p2 == [])
+
+  -- M-2 without a native switch: the focused screen now shows workspace 2,
+  -- whose Space is not active. The plan asks the helper to forward the
+  -- shortcut but still must not minimize workspace 1, which is already
+  -- off-screen on its own Space.
+  let viewed = W.view "2" (windowset s1)
+      asked = s1 {windowset = viewed}
+  p3 <- planOf asked
+  check "viewing a workspace bound to another Space asks for a native switch"
+    (planActivateSpace p3 == Just (SpaceSwitch 10 901))
+  check "requesting a switch does not hide the old Space's windows"
+    (planHide p3 == [])
+
+  -- A shift to another workspace is impossible in read-only mode. Until the
+  -- next reconcile corrects it, the window is neither placed nor hidden, so
+  -- it does not flicker into the Dock and back.
+  let shiftedOnce = s1 {windowset = W.shiftWin "2" 1 (windowset s1)}
+  p4 <- planOf shiftedOnce
+  check "an impossible workspace move is left alone until reconciliation"
+    (planHide p4 == [] && null (planFrames p4))
+
+  -- Logical minimize on the active Space still uses the park/minimize path:
+  -- the window is in its own workspace and its Space is the active one.
+  let miniCfg = cfg {layoutHook = Layout (minimize (Tall 1 0 0.5 :: Tall Window))}
+      miniConf = XConf miniCfg
+      miniState = initialState miniCfg [DisplayInfo 10 screen]
+  (_, minimized) <- runX miniConf miniState
+    (reconcile (snap 1 900 [wi 1 (Just 900), wi 2 (Just 901), wi 3 (Just 901)])
+      >> sendMessage (MinimizeWin 1))
+  p4m <- fst <$> runX miniConf minimized makePlan
+  check "a logically minimized window on the active Space is still parked"
+    (planHide p4m == [1])
+
+  -- Space membership is authoritative: a shift to workspace 2 is undone
+  -- because the window's native Space is bound to workspace 1.
+  let shifted = s1 {windowset = W.shiftWin "2" 1 (windowset s1)}
+  (_, corrected) <- runX conf shifted (reconcile (snap 3 900 [wi 1 (Just 900), wi 2 (Just 901), wi 3 (Just 901)]))
+  check "a window shifted off its native Space returns to its bound workspace"
+    (W.findTag 1 (windowset corrected) == Just "1")
+  check "restoring Space membership leaves the other Space's window alone"
+    (W.findTag 2 (windowset corrected) == Just "2")
+
+  -- Two displays: each screen follows its own active Space, and switching
+  -- one display's Space does not move the other screen or the focus.
+  let shown2 = M.fromList [(10, "1"), (20, "2")]
+      b2 = bindSpaces ["1","2","3"] shown2 M.empty
+        [DisplaySpaces 10 900 [SpaceInfo 900 0, SpaceInfo 901 0],
+         DisplaySpaces 20 910 [SpaceInfo 910 0]]
+      ws2 = windowset (initialState cfg [DisplayInfo 10 screen, DisplayInfo 20 screen2])
+      swapped = assignScreenTags (M.fromList [(10, "2"), (20, "1")]) ws2
+  check "targeting workspaces across two displays swaps them without duplicates"
+    (W.currentTag swapped == "2"
+      && map (W.tag . W.workspace) (W.visible swapped) == ["1"]
+      && map W.tag (W.hidden swapped) == ["3"])
+  let st2 = initialState cfg [DisplayInfo 10 screen, DisplayInfo 20 screen2]
+      sn2 g cur10 = Snapshot g 1 [DisplayInfo 10 screen, DisplayInfo 20 screen2]
+        [wiAt 10 (Rectangle 0 0 600 800) 1 (Just 900)
+        ,wiAt 20 (Rectangle 1200 0 600 800) 2 (Just 910)
+        ,wiAt 10 (Rectangle 0 0 600 800) 3 (Just 901)]
+        (Just 1) Nothing True
+        (Just [DisplaySpaces 10 cur10 [SpaceInfo 900 0, SpaceInfo 901 0],
+               DisplaySpaces 20 910 [SpaceInfo 910 0, SpaceInfo 911 0]])
+  (_, two0) <- runX conf st2 (reconcile (sn2 1 900))
+  check "two displays start on the workspaces bound to their active Spaces"
+    (W.currentTag (windowset two0) == "1"
+      && map (W.tag . W.workspace) (W.visible (windowset two0)) == ["2"])
+  (_, two1) <- runX conf two0 (reconcile (sn2 2 901))
+  check "switching one display's Space follows only that display"
+    (W.currentTag (windowset two1) == "3"
+      && map (W.tag . W.workspace) (W.visible (windowset two1)) == ["2"])
+  p5 <- planOf two1
+  check "the plan keeps both displays' active-Space windows"
+    (sort (map (\(Placement w _) -> w) (planFrames p5)) == [2,3])
+  check "a two-display Space switch hides nothing" (planHide p5 == [])
+
+  -- Adding a window to a workspace that is not the current one must keep
+  -- the windows already above its focused window.
+  let stacked = W.view "1" (foldr W.insertUp (W.view "2" (windowset st2)) [4,5,6])
+      stackOf tag ws = W.integrate' . W.stack . head $
+        filter ((== tag) . W.tag) (W.workspaces ws)
+      before = stackOf "2" stacked
+      added = W.insertUpIn "2" 7 stacked
+      after = stackOf "2" added
+  check "adding to a visible workspace keeps its stack"
+    (before == [4,5,6] && after == [7,4,5,6])
+  check "adding to another workspace leaves the current one alone"
+    (W.currentTag (windowset st2) == "1"
+      && W.currentTag added == "1"
+      && length (W.allWindows added) == 4)
+
+  check "a target already shown on an unobserved screen is not duplicated"
+    (let one = assignScreenTags (M.fromList [(10, "2")]) ws2
+     in W.currentTag one == "1"
+        && map (W.tag . W.workspace) (W.visible one) == ["2"])
+
+  -- A workspace bound to another display's Space cannot be shown here.
+  let offDisplay = two0
+        {windowset = W.view "_space_911" (windowset two0)}
+  (p7, fixedView) <- runX conf offDisplay makePlan
+  check "a workspace bound to another display's Space is refused"
+    (W.currentTag (windowset fixedView) == "1"
+      && map (W.tag . W.workspace) (W.visible (windowset fixedView)) == ["2"]
+      && planActivateSpace p7 == Nothing
+      && planHide p7 == []
+      && sort (map (\(Placement w _) -> w) (planFrames p7)) == [1,2])
+
+  -- A partial world (one attached display missing) is not a smaller world:
+  -- keep the previous one instead of freezing the unobserved display.
+  let partial = (sn2 3 901) {snapSpaces = Just
+        [DisplaySpaces 10 901 [SpaceInfo 900 0, SpaceInfo 901 0]]}
+  (_, two2) <- runX conf two1 (reconcile partial)
+  check "a partial Space world keeps the previous world"
+    (W.currentTag (windowset two2) == "3"
+      && map (W.tag . W.workspace) (W.visible (windowset two2)) == ["2"])
+
+  -- A helper without the integration (or a config that did not ask for it)
+  -- must keep the virtual-workspace behavior instead of freezing windows.
+  let plain = Snapshot 1 1 [DisplayInfo 10 screen]
+        [wi 1 Nothing, wi 2 Nothing] (Just 1) Nothing False Nothing
+  (_, fallback) <- runX conf st0 (reconcile plain)
+  p6 <- planOf fallback
+  check "a helper without native Spaces keeps virtual workspaces"
+    (not (nativeSpacesOn fallback) && length (planFrames p6) == 2)
+
+  check "a Space without a display observation is ignored"
+    (let untouched = assignScreenTags (M.fromList [(99, "2")]) ws0
+     in W.currentTag untouched == W.currentTag ws0
+        && map W.tag (W.hidden untouched) == map W.tag (W.hidden ws0))
+
+  -- Wire compatibility: the new snapshot fields are additive and a plan
+  -- carries a switch hint only when the workspace is bound to another Space.
+  let rawSnapshot = "{\"type\":\"snapshot\",\"generation\":9,\"epoch\":2,"
+        ++ "\"screens\":[{\"display\":10,\"usable\":{\"x\":0,\"y\":0,\"width\":1200,\"height\":800}}],"
+        ++ "\"windows\":[{\"wid\":1,\"pid\":123,\"app\":\"A\",\"bundle\":\"b\","
+        ++ "\"titleText\":\"t\",\"onDisplay\":10,"
+        ++ "\"frame\":{\"x\":0,\"y\":0,\"width\":600,\"height\":800},"
+        ++ "\"minimized\":false,\"ownedHidden\":false,\"space\":900,\"cgWindowID\":42}],"
+        ++ "\"focused\":1,\"nativeSpaces\":true,"
+        ++ "\"spaces\":[{\"display\":10,\"current\":901,"
+        ++ "\"spaces\":[{\"id\":900,\"type\":0},{\"id\":901,\"type\":0}]}]}"
+  case eitherDecode (BL.pack rawSnapshot) of
+    Left problem -> ioError (userError ("FAIL: snapshot with spaces: " ++ problem))
+    Right (SnapshotEvent decoded) -> do
+      check "a snapshot decodes its native-Spaces capability"
+        (snapNativeSpaces decoded)
+      check "a snapshot decodes per-display Spaces"
+        (fmap (map spaceCurrent) (snapSpaces decoded) == Just [901])
+      check "a snapshot decodes a window's Space and CGWindowID"
+        (map windowSpace (snapWindows decoded) == [Just 900]
+          && map windowCGID (snapWindows decoded) == [Just 42])
+    Right _ -> ioError (userError "FAIL: snapshot decoded as another event")
+  case eitherDecode (encode p1) :: Either String Value of
+    Right (Object o) -> check "a virtual-workspace plan omits activateSpace"
+      (KM.lookup "activateSpace" o == Nothing)
+    _ -> ioError (userError "FAIL: plan did not encode as an object")
+  case eitherDecode (encode p3) :: Either String Value of
+    Right (Object o) -> check "a native-switch plan carries display and Space"
+      (case KM.lookup "activateSpace" o of
+         Just (Object sw) -> KM.lookup "display" sw == Just (Number 10)
+           && KM.lookup "space" sw == Just (Number 901)
+         _ -> False)
+    _ -> ioError (userError "FAIL: switch plan did not encode as an object")
+
+  -- A checkpoint from before this mode must still restore; a native one
+  -- carries the Space bindings forward.
+  check "a new checkpoint records Space bindings"
+    (case checkpoint s1 of
+       Object o -> KM.lookup "savedSpaceBindings" o /= Nothing
+       _ -> False)
+  let oldCheckpoint = case checkpoint s1 of
+        Object o -> Object (KM.delete "savedSpaceBindings" o)
+        other -> other
+  check "an old checkpoint without Space bindings still restores"
+    (case restoreCheckpoint cfg (epoch s1) [DisplayInfo 10 screen]
+            (windowInfo s1) oldCheckpoint of
+       Right _ -> True
+       Left _ -> False)

@@ -1,0 +1,212 @@
+# macOS Mission Control (Spaces) Coexistence Design
+
+This document records the architectural options for using `xmonad-macos` alongside
+macOS native Mission Control Spaces, including trade-offs in responsiveness,
+API stability, and System Integrity Protection (SIP) requirements.
+
+**Option A is implemented as an opt-in mode.** The default remains the
+public-API virtual-workspace behavior described in [DESIGN.md](DESIGN.md).
+Set `nativeSpaces = True` in `xmonad.hs` and rebuild/restart with a matching
+helper:
+
+```haskell
+main = xmonad $ def { nativeSpaces = True }
+```
+
+The rest of this document is the original design record; the section
+"Option A as implemented" below states the actual contract and limits.
+
+## Background
+
+macOS does not expose public APIs to enumerate Spaces, query a Space ID, determine
+which Space owns an arbitrary `AXUIElement`, switch Spaces instantaneously, or move
+a window between Spaces. Public APIs provide only:
+
+- `NSWorkspace.activeSpaceDidChangeNotification` (Space switch occurred)
+- `CGWindowListCopyWindowInfo(.optionOnScreenOnly)` (PID + bounds of windows visible on the active Space)
+
+Because `xmonad-macos` implements xmonad workspaces as logical tags (hiding inactive
+workspaces via off-screen parking + `AXMinimized`), combining logical workspaces
+with multiple native Spaces introduces two friction points:
+
+1. **Window restoration latency**: unminimizing a hidden workspace window triggers
+   macOS's Dock animation and a second-pass placement, and public Space switches
+   require a brief settle delay before `CGWindowList` stabilizes.
+2. **Cross-Space identity limits**: without a per-window Space ID, two same-PID
+   windows with identical frames on different Spaces cannot always be distinguished
+   purely from public metadata unless one is focused.
+
+---
+
+## Option A — Read-Only Private CGS/SLS Integration (SIP Enabled)
+
+Use read-only private SkyLight (`CGS`/`SLS`) symbols plus `_AXUIElementGetWindow`
+while keeping SIP fully enabled. **Implemented opt-in; see the section below.**
+
+### Architecture
+- Map each `AXUIElement` to its `CGWindowID` via `_AXUIElementGetWindow`.
+- Query managed display Spaces, the active Space ID, and per-window Space
+  membership (`CGSCopyManagedDisplaySpaces`, `CGSManagedDisplayGetCurrentSpace`,
+  `CGSCopySpacesForWindows`).
+- Bind **1 native Space ID ↔ 1 xmonad `Workspace`** (no WM-owned minimize/park
+  needed when switching Spaces).
+- Keep Space switching and window-to-Space movement on macOS native controls
+  (trackpad swipe, Mission Control, `Ctrl+1..9`), optionally forwarding key
+  bindings to macOS shortcuts.
+
+### Pros
+- **Instant window restoration on Space switch**: no minimize/unminimize animation
+  and no post-switch settle delay waiting for `CGWindowList`.
+- **Per-Space layout and focus memory**: each macOS Space retains its own xmonad
+  layout (`Tall`, `Full`, `ThreeCol`, etc.) and window stack.
+- **Eliminates same-PID/same-frame ambiguity**: exact `(CGWindowID, SpaceID)`
+  membership removes cross-Space collisions completely.
+- **SIP stays enabled**: no Dock injection or boot-arg changes.
+
+### Cons
+- Relies on private Apple APIs (may require maintenance on major macOS upgrades)
+  and departs from the current public-API-only contract in [DESIGN.md](DESIGN.md).
+- Space switch animation remains macOS-controlled (mitigated by enabling
+  *Reduce Motion* in macOS Accessibility settings).
+- Direct `M-Shift-<n>` (move window to another Space) is blocked on recent macOS
+  with SIP enabled.
+
+---
+
+## Option B — Public-API-Only Optimization & Tiling-Only Mode (SIP Enabled)
+
+Stay strictly on public AX/CG/AppKit APIs, and optimize either (1) a tiling-only
+Spaces mode or (2) faster restoration for logical workspaces.
+
+### Architecture
+- **Tiling-only mode** (recommended for public-API Spaces users):
+  - Disable logical workspace hiding (single workspace per display, or an explicit
+    `nativeSpacesMode` that rebuilds the `StackSet` strictly from the active
+    Space's visible windows on each epoch change).
+  - Zero WM-owned minimization, zero recovery-journal hiding, zero cross-Space
+    workspace conflicts.
+- **Logical-workspace latency reduction** (when keeping xmonad tags):
+  - Reduce the `spaceChanged()` settle delay (`0.25s`) and debounce (`0.08s`), or
+    offer an opt-in park-only hide mode (no `AXMinimized`, trading a tiny corner
+    sliver in Mission Control for instantaneous workspace switching).
+  - Re-apply target geometry immediately upon unminimize completion rather than
+    waiting for the next poll cycle.
+
+### Pros
+- 100% public APIs; highest resilience across macOS upgrades and App signing.
+- Tiling-only mode eliminates all minimize-restore latency and Mission Control
+  conflicts.
+
+### Cons
+- Cannot remember distinct xmonad layouts per macOS Space ID (Space IDs are not
+  publicly readable).
+- Cross-Space same-PID/same-frame windows that are not focused still require
+  conservative exclusion.
+
+---
+
+## Option C — Full Spaces Control (`yabai` + Scripting Addition Equivalent)
+
+Combine private CGS/SLS APIs with partial SIP disabling and Dock process
+injection (scripting addition) to control Space creation, deletion, instant
+switching, and cross-Space window moves directly from xmonad.
+
+### Architecture
+- Load a privileged scripting addition into `Dock.app` (requires partially disabled
+  SIP and `arm64e` preview/nvram boot arguments on Apple Silicon).
+- Expose Space switch, Space create/destroy, and `moveWindowToSpace` primitives
+  to the Haskell engine so `M-1..9` and `M-Shift-1..9` operate directly on native
+  Spaces without animation.
+
+### Pros
+- Closest to native X11 xmonad ergonomics while remaining on native macOS Spaces
+  (zero-animation switching, native `M-Shift-<n>`, Mission Control parity).
+
+### Cons
+- Requires weakening SIP and maintaining binary offsets/injections across macOS
+  point releases.
+- Significantly higher security, support, and installation burden; unsuitable as
+  the default architecture for `xmonad-macos`.
+
+---
+
+## Option A as implemented
+
+The mode is deliberately small in surface area and conservative in failure:
+
+- **Runtime-loaded, read-only symbols.** The helper uses `dlopen`/`dlsym` for
+  `CGSMainConnectionID`, `CGSCopyManagedDisplaySpaces` and
+  `CGSCopySpacesForWindows`, and `_AXUIElementGetWindow`; nothing is linked.
+  Only copy/read entry points are called. SIP stays enabled and no Dock
+  injection or scripting addition is used. If any symbol is missing the
+  helper reports `nativeSpaces: false` and virtual workspaces continue.
+- **Exact identity.** `_AXUIElementGetWindow` maps each `AXUIElement` to the
+  `CGWindowID` already present in the public `CGWindowList`. A window's Space
+  membership comes from `CGSCopySpacesForWindows` (all-Spaces mask). This
+  removes the same-PID/same-frame ambiguity that the public-only path has to
+  reject conservatively.
+- **One Space ID ↔ one workspace tag.** Existing bindings are stable for the
+  life of a Space. On first observation each display's current Space keeps
+  the workspace tag that display is already showing; remaining Spaces take
+  the next free configured tag, or a generated `_space_<id>` tag when the
+  configuration is exhausted. Bindings ride in the bridge checkpoint.
+- **Follow, do not hide.** On every snapshot the screen of a display shows the
+  workspace bound to that display's current Space. Windows on other Spaces
+  are retained in the model with their last state but are never parked,
+  minimized, placed or focused: they are already invisible because of the
+  native Space. Logical minimize (`XMonad.Layout.Minimize`) on the visible
+  Space still uses the helper's park/minimize path, so its recovery journal
+  keeps working.
+- **Forward the switch.** A plan whose visible workspace is bound to another
+  Space carries `activateSpace`. The helper resolves the Space's Mission
+  Control index and posts Control-`1`…`9` shortly after the modifier stroke,
+  debounced per target. It logs a clear failure if the Space does not change
+  (usually: Mission Control shortcuts are disabled). A pending request
+  suppresses the follow for up to three seconds so the one-second scan does
+  not undo the user's request before the animation completes.
+- **Uncertainty is not permission.** A failed Space read keeps the previous
+  world; windows with a previously known Space are retained but not mutated
+  until a read succeeds. The helper reports the mode unavailable only when the
+  symbols are missing, no complete world has ever been read after a 2-second
+  grace, or a working world has been unreadable for 30 seconds; then the engine
+  uses virtual workspaces instead of freezing windows. A single failed
+  generation never triggers that fallback.
+
+### Limits
+
+- Read-only means `M-S-<n>`, screen moves and `manageHook` shifts cannot move a
+  window to a different native Space. Such a move is corrected on the next
+  snapshot and logged to `bridge.log`; until then the window is neither placed
+  nor hidden, so it does not flicker into the Dock. Move the window with
+  Mission Control instead.
+- A workspace bound to another display's Space, or a configured tag with no
+  Space at all, cannot be shown on this display. The attempt is logged and the
+  screen stays on the workspace of its current Space.
+- Key forwarding needs the system's Mission Control shortcuts (the default
+  Control-`1`…`9`) and only covers the first nine ordinary Spaces on a display.
+  Spaces beyond nine, or disabled shortcuts, need native controls.
+- Native Spaces are expected to be per display ("Displays have separate
+  Spaces"). Mission Control's animation is not removed (Reduce Motion helps).
+- Space IDs are session-scoped. Across a reboot the checkpoint bindings are
+  dropped and re-established from the display order; layouts remain attached
+  to their workspace tags.
+- These are private Apple interfaces. A macOS release may remove them; the
+  documented fallback is the public-API virtual-workspace path.
+
+---
+
+## Summary Comparison
+
+| Capability | Option A (Read-Only CGS/SLS) | Option B (Public API / Tiling-Only) | Option C (SIP-Off + Dock Injection) |
+|---|---|---|---|
+| SIP enabled | Yes | Yes | No |
+| Instant window restore on Space switch | Yes | Yes (tiling-only) / Partial | Yes |
+| Per-Space layout memory | Yes | No | Yes |
+| Zero Space-switch animation | No (Reduce Motion helps) | No | Yes |
+| `M-Shift-<n>` across native Spaces | No | No | Yes |
+| Eliminates cross-Space frame ambiguity | Yes | Partial (focused peer only) | Yes |
+| macOS upgrade resilience | Medium | High | Low |
+
+Option A is the implemented mode (`nativeSpaces = True`), default off. It is
+read-only: Space creation, deletion, and moving a window from one Space to
+another are not performed by `xmonad-macos`.

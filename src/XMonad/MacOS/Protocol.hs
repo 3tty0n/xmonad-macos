@@ -11,6 +11,13 @@ data Snapshot = Snapshot
   { snapGeneration :: Int, snapEpoch :: Int, snapDisplays :: [DisplayInfo]
   , snapWindows :: [WindowInfo], snapFocused :: Maybe Window
   , snapRestore :: Maybe Value
+  -- True when the helper is running the opt-in read-only native-Space
+  -- integration. Older helpers omit it, which keeps virtual workspaces.
+  , snapNativeSpaces :: Bool
+  -- Mission Control Spaces per display. Nothing means the helper could not
+  -- read them this generation (or is not in native mode); policy keeps the
+  -- last good observation instead of toggling modes.
+  , snapSpaces :: Maybe [DisplaySpaces]
   } deriving (Show)
 -- Everything the helper can send us.
 data InputEvent
@@ -29,7 +36,8 @@ instance FromJSON InputEvent where
     case t of
       "snapshot" -> SnapshotEvent <$> (Snapshot
         <$> o .: "generation" <*> o .: "epoch" <*> o .: "screens"
-        <*> o .: "windows" <*> o .:? "focused" <*> o .:? "restore")
+        <*> o .: "windows" <*> o .:? "focused" <*> o .:? "restore"
+        <*> o .:? "nativeSpaces" .!= False <*> o .:? "spaces")
       "key" -> KeyEvent <$> o .: "mask" <*> o .: "sym" <*> o .:? "grabbed" .!= False
       "mouseFloat" -> MouseFloatEvent <$> o .: "wid"
       "pointerFocus" -> PointerFocusEvent <$> o .: "wid"
@@ -56,6 +64,13 @@ data BorderWidth = BorderWidth
   { borderWindow :: Window, borderPixels :: Int } deriving (Show,Eq)
 instance ToJSON BorderWidth where
   toJSON b = object ["wid" .= borderWindow b,"width" .= borderPixels b]
+-- Ask the helper to select a native Space by forwarding the configured
+-- Mission Control shortcut. Read-only CGS cannot switch Spaces itself.
+data SpaceSwitch = SpaceSwitch
+  { switchDisplay :: !Int, switchSpace :: !SpaceId }
+  deriving (Show, Eq)
+instance ToJSON SpaceSwitch where
+  toJSON s = object ["display" .= switchDisplay s, "space" .= switchSpace s]
 -- What the helper should make true: place these, hide the rest, focus at most
 -- one, and show this workspace row.
 data Plan = Plan
@@ -75,6 +90,10 @@ data Plan = Plan
   , planWorkspaces :: [WorkspaceInfo]
   -- Menu bar text from a logHook (Hooks.StatusBar.macMenuBarPP).
   , planStatus :: Maybe String
+  -- Opt-in native Spaces: the workspace in view belongs to a different
+  -- native Space than the one on screen, so the helper should forward the
+  -- native switch shortcut. Nothing in ordinary virtual-workspace mode.
+  , planActivateSpace :: Maybe SpaceSwitch
   } deriving (Show)
 instance ToJSON Plan where
   toJSON p = object $
@@ -87,6 +106,7 @@ instance ToJSON Plan where
     ,"screen" .= planScreen p
     ,"workspaces" .= planWorkspaces p]
     ++ maybe [] (\t -> ["status" .= t]) (planStatus p)
+    ++ maybe [] (\s -> ["activateSpace" .= s]) (planActivateSpace p)
 commandJSON :: NativeCommand -> Value
 commandJSON c = case c of
   Close w -> object ["type" .= ("command" :: String),"name" .= ("close" :: String),"wid" .= w]
