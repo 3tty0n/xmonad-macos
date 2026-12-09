@@ -86,8 +86,10 @@ main = xmonad $ def { nativeSpaces = True }
 ```
 
 The helper reads each display's Spaces and each window's Space read-only and
-reports them with the snapshot. Policy binds a stable Space ID to a workspace
-tag, and each display shows the workspace bound to its active Space. Windows
+reports them with the snapshot. A fresh session numbers Spaces in display and
+Mission Control order, so workspace 1 is the first Space and workspace 2 the
+second; bindings are then stable by Space ID. Each display shows the workspace
+bound to its active Space. Windows
 on another Space are retained but never parked or minimized, so switching a
 Space has no restore animation. Per-Space layout, stack and focus are the
 workspace state you already use; the checkpoint carries the bindings.

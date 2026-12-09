@@ -8,7 +8,7 @@
 -- calls so the mapping and following rules are unit-tested off the desktop.
 module XMonad.MacOS.Spaces
   ( normalSpaces, normalSpaceIds, activeSpaceIds, displaySpacesByDisplay
-  , bindSpaces, tagForSpace, spaceForTag, desiredSpaces, assignScreenTags
+  , bindSpaces, ordinalBindings, tagForSpace, spaceForTag, desiredSpaces, assignScreenTags
   , screenOnDisplay ) where
 import XMonad.MacOS.Types
 import qualified XMonad.StackSet as W
@@ -32,26 +32,63 @@ activeSpaceIds = S.fromList . map spaceCurrent
 displaySpacesByDisplay :: [DisplaySpaces] -> M.Map Int DisplaySpaces
 displaySpacesByDisplay = M.fromList . map (\d -> (spaceDisplay d, d))
 
--- Bind every live Space to a workspace tag. Existing bindings survive as long
--- as the Space does, so a Mission Control reorder does not shuffle layouts.
--- New Spaces take the tag currently on their display when it is free (which
--- keeps the first session intuitive), otherwise the next free configured tag,
--- and finally a generated @_space_<id>@ tag if the config is exhausted.
+-- Bind every live Space to a workspace tag. A fresh session (no previous
+-- bindings) numbers Spaces in display and Mission Control order: the first
+-- Space is workspace 1, the second workspace 2, and so on. This is what makes
+-- M-1 mean the first Space. Once a Space has a tag, the binding survives for
+-- the life of that Space, so a Mission Control reorder does not shuffle
+-- layouts. New Spaces take the next free configured tag, or a generated
+-- @_space_<id>@ tag when the configuration is exhausted.
 bindSpaces :: [WorkspaceId] -> M.Map Int WorkspaceId
            -> M.Map SpaceId WorkspaceId -> [DisplaySpaces]
            -> M.Map SpaceId WorkspaceId
-bindSpaces configured shownTags previous ds = fst (foldl' assignRest secondPass ds)
+bindSpaces configured shownTags previous ds
+  | M.null previous = ordinalBindings configured shownTags ds
+  | otherwise = stableBindings configured shownTags previous ds
+
+-- Tags on screens this generation could not read, or on a display whose
+-- current Space is not an ordinary one, are still in use: never hand them to
+-- a Space on another display.
+reservedShownTags :: M.Map Int WorkspaceId -> [DisplaySpaces] -> S.Set WorkspaceId
+reservedShownTags shownTags ds = S.fromList
+  [t | (d, t) <- M.toList shownTags, S.notMember d dataDisplays]
+  where
+    dataDisplays = S.fromList
+      [spaceDisplay d | d <- ds, spaceCurrent d `elem` normalSpaceIds d]
+
+freshGeneratedTag :: S.Set WorkspaceId -> SpaceId -> WorkspaceId
+freshGeneratedTag used sid = go (0 :: Int)
+  where
+    base = "_space_" ++ show sid
+    go n =
+      let t = if n == 0 then base else base ++ "_" ++ show n
+      in if S.notMember t used then t else go (n + 1)
+
+-- First session: display order, then Mission Control order, into the
+-- configured workspace tags in order.
+ordinalBindings :: [WorkspaceId] -> M.Map Int WorkspaceId
+                -> [DisplaySpaces] -> M.Map SpaceId WorkspaceId
+ordinalBindings configured shownTags ds = fst (foldl' assign (M.empty, reserved) slots)
+  where
+    reserved = reservedShownTags shownTags ds
+    slots = [sid | d <- ds, sid <- normalSpaceIds d]
+    assign (m, u) sid
+      | M.member sid m = (m, u)
+      | Just t <- find (`S.notMember` u) configured = (M.insert sid t m, S.insert t u)
+      | otherwise =
+          let t = freshGeneratedTag (S.union u reserved) sid
+          in (M.insert sid t m, S.insert t u)
+
+-- Later snapshots keep existing Space IDs stable and only fill in new ones.
+stableBindings :: [WorkspaceId] -> M.Map Int WorkspaceId
+               -> M.Map SpaceId WorkspaceId -> [DisplaySpaces]
+               -> M.Map SpaceId WorkspaceId
+stableBindings configured shownTags previous ds = fst (foldl' assignRest secondPass ds)
   where
     live = S.fromList [spaceId s | d <- ds, s <- normalSpaces d]
     kept = M.restrictKeys previous live
     used = S.fromList (M.elems kept)
-    -- Tags on screens this generation could not read, or on a display whose
-    -- current Space is not an ordinary one, are still in use: do not hand
-    -- them to another display's Space.
-    dataDisplays = S.fromList
-      [spaceDisplay d | d <- ds, spaceCurrent d `elem` normalSpaceIds d]
-    reservedShown = S.fromList
-      [t | (d, t) <- M.toList shownTags, S.notMember d dataDisplays]
+    reservedShown = reservedShownTags shownTags ds
     candidates u =
       [t | t <- configured, S.notMember t u, S.notMember t reservedShown]
     -- First claim every display's current Space with the tag it is already
@@ -86,15 +123,8 @@ bindSpaces configured shownTags previous ds = fst (foldl' assignRest secondPass 
           (M.insert sid t m, S.insert t u)
       | otherwise = insertGenerated m u sid
     insertGenerated m u sid =
-      let t = freshGenerated u sid
+      let t = freshGeneratedTag (S.union u reservedShown) sid
       in (M.insert sid t m, S.insert t u)
-    freshGenerated u sid = go (0 :: Int)
-      where
-        base = "_space_" ++ show sid
-        go n =
-          let t = if n == 0 then base else base ++ "_" ++ show n
-          in if S.notMember t u && S.notMember t reservedShown
-               then t else go (n + 1)
 
 tagForSpace :: M.Map SpaceId WorkspaceId -> Maybe SpaceId -> Maybe WorkspaceId
 tagForSpace bindings = (>>= (`M.lookup` bindings))

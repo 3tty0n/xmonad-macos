@@ -154,11 +154,14 @@ The mode is deliberately small in surface area and conservative in failure:
   membership comes from `CGSCopySpacesForWindows` (all-Spaces mask). This
   removes the same-PID/same-frame ambiguity that the public-only path has to
   reject conservatively.
-- **One Space ID ↔ one workspace tag.** Existing bindings are stable for the
-  life of a Space. On first observation each display's current Space keeps
-  the workspace tag that display is already showing; remaining Spaces take
-  the next free configured tag, or a generated `_space_<id>` tag when the
-  configuration is exhausted. Bindings ride in the bridge checkpoint.
+- **One Space ID ↔ one workspace tag.** A fresh session numbers Spaces in
+  display and Mission Control order: the first Space is workspace `1`, the
+  second `2`, and so on, so `M-1` means the first Space. From then on a
+  Space's binding is stable for its life; new Spaces take the next free
+  configured tag, or a generated `_space_<id>` tag when the configuration is
+  exhausted. Bindings ride in the bridge checkpoint. Checkpoints written
+  before the ordinal scheme are migrated once: their bindings are ignored
+  and the visible windows follow their Space to the new workspace.
 - **Follow, do not hide.** On every snapshot the screen of a display shows the
   workspace bound to that display's current Space. Windows on other Spaces
   are retained in the model with their last state but are never parked,

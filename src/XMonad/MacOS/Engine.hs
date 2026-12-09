@@ -126,9 +126,15 @@ reconcile snap = do
                 then (if completeWorld then snapSpaces snap else Nothing)
                      <|> nativeSpaceWorld previous
                 else Nothing
+      -- initialState c [] before the first snapshot creates a placeholder
+      -- screen 0. Its workspace tag must not reserve a real tag and shift
+      -- every Space by one.
+      realDisplays = S.fromList (map display (snapDisplays snap))
       shownTags = M.fromList
-        [(displayID (W.screenDetail sc), W.tag (W.workspace sc))
-        | sc <- W.screens (windowset previous)]
+        [(d, W.tag (W.workspace sc))
+        | sc <- W.screens (windowset previous)
+        , let d = displayID (W.screenDetail sc)
+        , d /= 0 || S.member d realDisplays]
       bindings
         | not native = M.empty
         | otherwise = case snapSpaces snap of
@@ -276,18 +282,30 @@ carryWorlds previous fresh = fresh {windowset = kept}
                                              (W.floating prior)}
 
 -- A checkpoint from the previous engine, replayed once at startup.
+-- Ordinal Space -> workspace binding scheme. Older checkpoints kept whatever
+-- tag a display was showing, which could make M-1 select the second Space.
+spaceBindingSchemeVersion :: Int
+spaceBindingSchemeVersion = 3
+
 restoreSaved :: Snapshot -> XConfig Layout -> M.Map Window WindowInfo -> X ()
 restoreSaved snap c observed = whenJust (snapRestore snap) $ \saved -> do
   s <- get
   case (restoreCheckpoint c (snapEpoch snap) (snapDisplays snap) observed saved
        ,parseSaved saved) of
-    (Right restored,Right sv) -> put s
-      {windowset=restored
-      ,displayAffinity=M.fromList (savedDisplays sv)
-      ,spaceBindings=fromMaybe (spaceBindings s) (M.fromList <$> savedSpaceBindings sv)
-      -- Read back lazily, by the first get of each type, as upstream does.
-      ,extensibleState=M.union (extensibleState s) $
-         M.fromList [(k,Left v) | (k,v) <- fromMaybe [] (savedExtensions sv)]}
+    (Right restored,Right sv) -> do
+      put s
+        {windowset=restored
+        ,displayAffinity=M.fromList (savedDisplays sv)
+        ,spaceBindings =
+            if savedSpaceBindingScheme sv == Just spaceBindingSchemeVersion
+              then fromMaybe (spaceBindings s) (M.fromList <$> savedSpaceBindings sv)
+              else spaceBindings s
+        -- Read back lazily, by the first get of each type, as upstream does.
+        ,extensibleState=M.union (extensibleState s) $
+           M.fromList [(k,Left v) | (k,v) <- fromMaybe [] (savedExtensions sv)]}
+      when (nativeSpacesOn s
+            && savedSpaceBindingScheme sv /= Just spaceBindingSchemeVersion) $
+        trace "Space bindings migrated to Mission Control order (workspace 1 is the first Space)"
     (Left problem,_) -> trace $ "Checkpoint ignored: " ++ problem
     (_,Left problem) -> trace $ "Checkpoint ignored: " ++ problem
 
@@ -799,7 +817,11 @@ data Saved = Saved
   , savedExtensions :: Maybe [(String,String)]
   -- Native Space bindings from the opt-in mode; absent from checkpoints
   -- written in virtual-workspace mode.
-  , savedSpaceBindings :: Maybe [(SpaceId, WorkspaceId)] } deriving (Generic,Show)
+  , savedSpaceBindings :: Maybe [(SpaceId, WorkspaceId)]
+  -- 3 means the ordinal scheme (workspace 1 is the first Space, with the
+  -- pre-snapshot placeholder excluded). Absent or older values are migrated
+  -- instead of restoring a shifted/reversed mapping.
+  , savedSpaceBindingScheme :: Maybe Int } deriving (Generic,Show)
 instance ToJSON Saved
 instance FromJSON Saved
 checkpoint :: XState -> Value
@@ -812,6 +834,7 @@ checkpoint s = toJSON $ Saved 1 (epoch s) (W.currentTag ws)
     | (w,W.RationalRect x y rw rh) <- M.toList (W.floating ws)]
   (Just [(k,v) | (k,Just v) <- M.toList (M.map persisted (extensibleState s))])
   (if nativeSpacesOn s then Just (M.toList (spaceBindings s)) else Nothing)
+  (if nativeSpacesOn s then Just spaceBindingSchemeVersion else Nothing)
   where ws=windowset s
         persisted (Left v) = Just v
         persisted (Right (PersistentExtension a)) = Just (show a)

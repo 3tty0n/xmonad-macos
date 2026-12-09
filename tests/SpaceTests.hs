@@ -76,6 +76,16 @@ runSpaceTests = do
     (M.keys (bindSpaces ["1"] (M.fromList [(10,"1")]) M.empty
        [DisplaySpaces 10 900 [SpaceInfo 900 0, SpaceInfo 950 4]])
        == [900])
+  check "a fresh session numbers Spaces in Mission Control order"
+    (let ordinal = bindSpaces ["1","2"] (M.fromList [(10,"1")]) M.empty
+           [DisplaySpaces 10 901 [SpaceInfo 900 0, SpaceInfo 901 0]]
+     in M.lookup 900 ordinal == Just "1" && M.lookup 901 ordinal == Just "2")
+  let placeholder = initialState cfg []
+  (_, fromPlaceholder) <- runX conf placeholder
+    (reconcile (snap 1 900 [wi 1 (Just 900), wi 2 (Just 901)]))
+  check "the pre-snapshot placeholder display does not reserve workspace 1"
+    (M.lookup 900 (spaceBindings fromPlaceholder) == Just "1"
+      && M.lookup 901 (spaceBindings fromPlaceholder) == Just "2")
   check "two displays keep their own shown tags"
     (let two = bindSpaces ["1","3"] (M.fromList [(10,"1"),(20,"3")]) M.empty
            [DisplaySpaces 10 900 [SpaceInfo 900 0],
@@ -189,11 +199,11 @@ runSpaceTests = do
   (_, two0) <- runX conf st2 (reconcile (sn2 1 900))
   check "two displays start on the workspaces bound to their active Spaces"
     (W.currentTag (windowset two0) == "1"
-      && map (W.tag . W.workspace) (W.visible (windowset two0)) == ["2"])
+      && map (W.tag . W.workspace) (W.visible (windowset two0)) == ["3"])
   (_, two1) <- runX conf two0 (reconcile (sn2 2 901))
   check "switching one display's Space follows only that display"
-    (W.currentTag (windowset two1) == "3"
-      && map (W.tag . W.workspace) (W.visible (windowset two1)) == ["2"])
+    (W.currentTag (windowset two1) == "2"
+      && map (W.tag . W.workspace) (W.visible (windowset two1)) == ["3"])
   p5 <- planOf two1
   check "the plan keeps both displays' active-Space windows"
     (sort (map (\(Placement w _) -> w) (planFrames p5)) == [2,3])
@@ -225,10 +235,27 @@ runSpaceTests = do
   (p7, fixedView) <- runX conf offDisplay makePlan
   check "a workspace bound to another display's Space is refused"
     (W.currentTag (windowset fixedView) == "1"
-      && map (W.tag . W.workspace) (W.visible (windowset fixedView)) == ["2"]
+      && map (W.tag . W.workspace) (W.visible (windowset fixedView)) == ["3"]
       && planActivateSpace p7 == Nothing
       && planHide p7 == []
       && sort (map (\(Placement w _) -> w) (planFrames p7)) == [1,2])
+
+  -- An older checkpoint kept reverse bindings (Space 3 -> workspace 2).
+  -- The first snapshot with no binding scheme must migrate to ordinal order
+  -- and move the windows with their Space.
+  let oldState = s1
+        { windowset = W.view "2" (W.shiftWin "2" 1 (windowset s1))
+        , spaceBindings = M.fromList [(900,"2"),(901,"1"),(902,"3")] }
+      oldValue = case checkpoint oldState of
+        Object o -> Object (KM.delete "savedSpaceBindingScheme" o)
+        other -> other
+      migrationSnap = (snap 1 900 [wi 1 (Just 900), wi 2 (Just 901)])
+        {snapRestore = Just oldValue}
+  (_, migrated) <- runX conf st0 (reconcile migrationSnap)
+  check "an old checkpoint migrates to ordinal Space bindings"
+    (M.lookup 900 (spaceBindings migrated) == Just "1"
+      && M.lookup 901 (spaceBindings migrated) == Just "2"
+      && W.currentTag (windowset migrated) == "1")
 
   -- A partial world (one attached display missing) is not a smaller world:
   -- keep the previous one instead of freezing the unobserved display.
@@ -236,8 +263,8 @@ runSpaceTests = do
         [DisplaySpaces 10 901 [SpaceInfo 900 0, SpaceInfo 901 0]]}
   (_, two2) <- runX conf two1 (reconcile partial)
   check "a partial Space world keeps the previous world"
-    (W.currentTag (windowset two2) == "3"
-      && map (W.tag . W.workspace) (W.visible (windowset two2)) == ["2"])
+    (W.currentTag (windowset two2) == "2"
+      && map (W.tag . W.workspace) (W.visible (windowset two2)) == ["3"])
 
   -- A helper without the integration (or a config that did not ask for it)
   -- must keep the virtual-workspace behavior instead of freezing windows.

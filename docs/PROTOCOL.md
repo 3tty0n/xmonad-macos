@@ -129,7 +129,9 @@ socket.
 `checkpoint` is stored by the helper and returned in `restore`.
 `savedExtensions` contains persistent (type, `show`) pairs; absent means no
 extensible state. In native-Spaces mode it also carries
-`savedSpaceBindings` (Space ID -> workspace tag); older engines ignore it.
+`savedSpaceBindings` (Space ID -> workspace tag) and
+`savedSpaceBindingScheme: 3` (Mission Control/workspace order); older engines
+ignore them, and a checkpoint without the scheme is migrated once.
 Helper restarts remap handles using public fingerprints.
 
 ## Control

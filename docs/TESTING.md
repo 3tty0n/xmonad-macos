@@ -106,7 +106,13 @@ hotplug or mixed Retina.
   untouched. `plansAllowed` is unit-tested. After switching the test config to
   `nativeSpaces = True` and installing that build, status showed
   running/configured with epoch/generation advancing, and the snapshot's
-  focused window PID matched the frontmost application PID.
+  focused window PID matched the frontmost application PID. A follow-up
+  report showed the first Space bound to workspace 2 and the second to
+  workspace 1; bindings now use Mission Control order and old checkpoints
+  migrate once. `SpaceTests` covers the ordinal rule, the placeholder display
+  and migration. After reinstalling, status showed `[1]`, the session held
+  `[[3,"1"],[1540,"2"]]` with scheme 3, and the migrated windows were placed
+  on workspace 1.
 - Recent regressions covered: transient AX eligibility reads, Settings focus
   takeover, popup-role classification and queued-hover invalidation. The log
   showed a known window briefly leaving with `eligible=false` and returning
