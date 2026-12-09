@@ -825,6 +825,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             + (NativeSpaceReader.shared.unavailableReason ?? "unknown reason")
             + "; virtual workspaces stay in use")
       }
+      if nativeSpacesEnabled && !fullSpaces
+        && NativeSpaceReader.shared.available && !NativeSpaceWriter.shared.available {
+        logMessage(
+          "nativeSpaces is enabled, but cross-Space window moves are unavailable: "
+            + (NativeSpaceWriter.shared.unavailableReason ?? "unknown reason")
+            + "; moves fall back after the move deadline")
+      }
       if fullSpaces {
         if !NativeSpaceReader.shared.available {
           pause(
@@ -1553,13 +1560,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       "Native Space switch did not happen; enable Mission Control shortcuts "
         + "or switch Spaces natively")
   }
-  // Option C cross-Space moves. The engine excludes these windows from the
-  // normal plan, so this is the only write path for them.
+  // Cross-Space window moves. Uses the external backend when fullSpaces is
+  // enabled, otherwise the SkyLight WindowManagement bridge for nativeSpaces
+  // mode. The engine excludes these windows from the normal plan, so this is
+  // the only write path for them.
   private func requestWindowMoves(_ moves: [WindowMove]) {
-    guard fullSpaces else { return }
-    guard spacesControlReady else {
-      logMessage("Full Spaces backend is not ready; window move request dropped")
-      return
+    guard fullSpaces || nativeSpacesEnabled else { return }
+    if fullSpaces {
+      guard spacesControlReady else {
+        logMessage("Full Spaces backend is not ready; window move request dropped")
+        return
+      }
     }
     let now = Date()
     lastSpaceMoveRequests = lastSpaceMoveRequests.filter {
@@ -1570,7 +1581,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       guard let windowID = lastSnapshot?.windows
         .first(where: { $0.wid == move.wid })?.cgWindowID
       else {
-        logMessage("Full Spaces: no CGWindowID for window \(move.wid); move skipped")
+        logMessage("Native Spaces: no CGWindowID for window \(move.wid); move skipped")
         continue
       }
       if let last = lastSpaceMoveRequests[move.wid], last.space == move.space,
@@ -1580,15 +1591,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       requests.append((windowID, move.space))
     }
     guard !requests.isEmpty else { return }
-    spacesControlQueue.async {
-      for (windowID, space) in requests {
-        let reply = SpacesControlClient.shared.send(
-          .moveWindow(window: windowID, space: space))
-        if reply?.ok != true {
-          DispatchQueue.main.async {
-            logMessage(
-              "Full Spaces move failed for CGWindow \(windowID) to Space \(space): "
-                + (reply?.error ?? "no backend reply"))
+    
+    if fullSpaces {
+      // Option C: use external backend
+      spacesControlQueue.async {
+        for (windowID, space) in requests {
+          let reply = SpacesControlClient.shared.send(
+            .moveWindow(window: windowID, space: space))
+          if reply?.ok != true {
+            DispatchQueue.main.async {
+              logMessage(
+                "Full Spaces move failed for CGWindow \(windowID) to Space \(space): "
+                  + (reply?.error ?? "no backend reply"))
+            }
+          }
+        }
+      }
+    } else {
+      // Option A: one bridged operation per target Space
+      spacesControlQueue.async {
+        let writer = NativeSpaceWriter.shared
+        let grouped = Dictionary(grouping: requests, by: { $0.1 })
+        for (space, moves) in grouped {
+          let windowIDs = moves.map { $0.0 }
+          if !writer.moveWindows(windowIDs: windowIDs, toSpace: space) {
+            let reason = writer.lastError
+              ?? writer.unavailableReason ?? "unknown SkyLight failure"
+            DispatchQueue.main.async {
+              logMessage(
+                "Native Spaces move failed for CGWindows \(windowIDs) to Space \(space): "
+                  + reason)
+            }
           }
         }
       }
@@ -2012,6 +2045,8 @@ struct XMonadMacMain {
         "nativeSpaces": [
           "available": NativeSpaceReader.shared.available,
           "reason": NativeSpaceReader.shared.unavailableReason as Any? ?? NSNull(),
+          "movesAvailable": NativeSpaceWriter.shared.available,
+          "movesReason": NativeSpaceWriter.shared.unavailableReason as Any? ?? NSNull(),
           "displays": (NativeSpaceReader.shared.displaySpaces() ?? []).map { d in
             ["display": d.display, "current": d.current,
              "spaces": d.spaces.filter { $0.type == 0 }.map(\.id)] as [String: Any]

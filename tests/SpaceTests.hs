@@ -167,12 +167,15 @@ runSpaceTests = do
   check "a logically minimized window on the active Space is still parked"
     (planHide p4m == [1])
 
-  -- Space membership is authoritative: a shift to workspace 2 is undone
-  -- because the window's native Space is bound to workspace 1.
+  -- A shift to another workspace is now possible through the private SkyLight
+  -- API. When a move is pending, the window stays on the new workspace until
+  -- the move completes or times out.
   let shifted = s1 {windowset = W.shiftWin "2" 1 (windowset s1)}
-  (_, corrected) <- runX conf shifted (reconcile (snap 3 900 [wi 1 (Just 900), wi 2 (Just 901), wi 3 (Just 901)]))
-  check "a window shifted off its native Space returns to its bound workspace"
-    (W.findTag 1 (windowset corrected) == Just "1")
+      farFuture = read "2035-01-01 00:00:00"
+      shiftedWithPending = shifted {spaceMovePending = M.fromList [(1, (901, farFuture))]}
+  (_, corrected) <- runX conf shiftedWithPending (reconcile (snap 3 900 [wi 1 (Just 900), wi 2 (Just 901), wi 3 (Just 901)]))
+  check "a window shifted to another workspace stays there when move is pending"
+    (W.findTag 1 (windowset corrected) == Just "2")
   check "restoring Space membership leaves the other Space's window alone"
     (W.findTag 2 (windowset corrected) == Just "2")
 

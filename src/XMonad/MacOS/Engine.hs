@@ -184,7 +184,7 @@ reconcile snap = do
   unless restarted $ followFloatDrags previous observed
   when native $ do
     b <- gets spaceBindings
-    reconcileSpaceMembership b fullControl now observed
+    reconcileSpaceMembership b native now observed
     pruneSpaceMoves b now observed
     followNativeSpaces b
   admitNewWindows c observed
@@ -476,10 +476,12 @@ ensureSpaceTags c bindings = modify $ \s ->
 -- Space membership is authoritative. A window that policy moved to another
 -- logical workspace (M-S-n, doShift, a layout message) still lives on its
 -- native Space, so it is moved back rather than left visible outside every
--- layout. Read-only Option A cannot move a window between native Spaces.
+-- layout. When nativeSpaces is enabled, moves are requested through the
+-- private SkyLight API; when fullSpaces is enabled, moves go through the
+-- external backend.
 reconcileSpaceMembership :: M.Map SpaceId WorkspaceId -> Bool -> UTCTime
                          -> M.Map Window WindowInfo -> X ()
-reconcileSpaceMembership bindings fullControl now infos =
+reconcileSpaceMembership bindings native now infos =
   forM_ (M.toList infos) $ \(w, wi) -> do
     s <- get
     case windowSpace wi >>= (`M.lookup` bindings) of
@@ -487,14 +489,14 @@ reconcileSpaceMembership bindings fullControl now infos =
       Just bound -> case W.findTag w (windowset s) of
         Just from | from /= bound -> do
           let targetSpace = spaceForTag bindings from
-              canMove = fullControl && maybe False (`M.member` bindings) targetSpace
+              canMove = native && maybe False (`M.member` bindings) targetSpace
               expired = maybe False (\(_, until) -> until <= now)
                 (M.lookup w (spaceMovePending s))
           if canMove && not expired
-            then pure ()  -- the plan asks the external backend to move it
+            then pure ()  -- the plan asks for the move (private API or backend)
             else do
-              trace $ if fullControl && canMove
-                then "Full Spaces: backend move for window " ++ show w
+              trace $ if native && canMove
+                then "Native Spaces: move for window " ++ show w
                      ++ " did not complete; returning it to workspace " ++ show bound
                 else "Native Space policy: window " ++ show w
                      ++ " belongs on workspace " ++ show bound ++ " (was " ++ show from
@@ -647,10 +649,10 @@ makePlan = do
                 , let t = W.tag wspace
                 , w <- W.integrate' (W.stack wspace)]
       -- A window the user shifted to a workspace bound to another Space can
-      -- really move there only through the Option C backend. Every other
-      -- mode reverts it in reconcileSpaceMembership.
+      -- really move there through the private SkyLight API when nativeSpaces
+      -- is enabled, or through the Option C backend when fullSpaces is enabled.
       moveRequests
-        | not fullControl = []
+        | not native = []
         | otherwise =
             [ WindowMove w target
             | (w, wi) <- M.toList (windowInfo s0)
@@ -691,9 +693,9 @@ makePlan = do
       modify $ \st -> st {spaceSwitchPending =
         M.insert (switchSpace req) (addUTCTime 3 now) (spaceSwitchPending st)}
     _ -> pure ()
-  -- Start the failure deadline for each backend move. A repeat for the same
-  -- target does not extend it, so an unavailable backend cannot keep a
-  -- window stuck off its workspace forever.
+  -- Start the failure deadline for each move. A repeat for the same
+  -- target does not extend it, so an unavailable backend or API cannot keep
+  -- a window stuck off its workspace forever.
   forM_ moveRequests $ \m -> do
     pending <- gets (M.lookup (moveWindow m) . spaceMovePending)
     when (maybe True ((/= moveSpace m) . fst) pending) $

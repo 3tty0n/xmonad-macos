@@ -6,7 +6,8 @@ API stability, and System Integrity Protection (SIP) requirements.
 
 **Options A, B and the Option C control plane are implemented as opt-in
 modes.** The default remains the public-API virtual-workspace behavior
-described in [DESIGN.md](DESIGN.md). Option A uses read-only private symbols;
+described in [DESIGN.md](DESIGN.md). Option A uses read-only private symbols
+for Space identity plus a bridged WindowManagement transaction for moves;
 Option B stays on public APIs; Option C talks to an externally installed
 privileged backend and does **not** disable SIP or inject into Dock.app.
 Set the corresponding field in `xmonad.hs` and rebuild/restart with a matching
@@ -182,6 +183,18 @@ The mode is deliberately small in surface area and conservative in failure:
   does not undo the user's request before the animation completes. Keys
   pressed while the destination Space settles are held, not dropped, and are
   replayed to the engine right after the fresh snapshot.
+- **Bridged moves.** `M-S-<n>`, screen shifts and `manageHook` shifts move the
+  window to the target native Space through the WindowManagement bridge:
+  `WindowManagement.framework` is loaded for the `WMClientWindowManager` XPC
+  client, and an `SLSBridgedMoveWindowsToManagedSpaceOperation` (window list
+  + Space ID) is submitted through `SLSWindowManagementFallbackBridge`. This
+  is the same transaction path the Dock uses; SIP stays enabled (the direct
+  `SLSMoveWindowsToManagedSpace` and `SLSSpaceSetCompatID` calls are
+  silently blocked for ordinary processes on macOS 15 and later). The
+  transaction is asynchronous and reports no status: the next scan confirms
+  the new Space membership, and the engine's move deadline returns the
+  window to its Space's workspace if the transaction never lands. Only user
+  Spaces are targets; fullscreen Spaces are refused.
 - **Uncertainty is not permission.** A failed Space read keeps the previous
   world; windows with a previously known Space are retained but not mutated
   until a read succeeds. The helper reports the mode unavailable only when the
@@ -192,11 +205,11 @@ The mode is deliberately small in surface area and conservative in failure:
 
 ### Limits
 
-- Read-only means `M-S-<n>`, screen moves and `manageHook` shifts cannot move a
-  window to a different native Space. Such a move is corrected on the next
-  snapshot and logged to `bridge.log`; until then the window is neither placed
-  nor hidden, so it does not flicker into the Dock. Move the window with
-  Mission Control instead.
+- A cross-Space move depends on the bridged WindowManagement transaction. If
+  the classes or the framework disappear in a macOS update, the move never
+  lands: `bridge.log` records the failure, the move deadline returns the
+  window to its Space's workspace, and the window is never parked or hidden
+  in between. Mission Control drag remains the manual fallback.
 - A workspace bound to another display's Space, or a configured tag with no
   Space at all, cannot be shown on this display. The attempt is logged and the
   screen stays on the workspace of its current Space.
@@ -210,6 +223,89 @@ The mode is deliberately small in surface area and conservative in failure:
   to their workspace tags.
 - These are private Apple interfaces. A macOS release may remove them; the
   documented fallback is the public-API virtual-workspace path.
+
+### macOS update recovery
+
+Everything this mode touches is resolved at runtime (`dlopen`, `dlsym`,
+Objective-C class lookup), so a macOS update degrades the mode instead of
+breaking the install:
+
+- broken **reads** report `nativeSpaces: false` and the session falls back
+  to public-API virtual workspaces automatically;
+- broken **moves** keep `M-S-<n>` safe: the move deadline returns the window
+  after ~3s and `bridge.log` names the reason. Every class and symbol is
+  resolved before any call is made, so a missing entry point degrades to a
+  logged refusal, not a crash.
+
+To repair after an update:
+
+1. **Diagnose.**
+   ```sh
+   xmonadctl doctor 2>&1 | grep -E '"available"|movesAvailable|movesReason'
+   xmonadctl log | grep -i "move"
+   ```
+   - `"available" : false` → the SkyLight **read** symbols moved.
+   - `"movesAvailable" : false` → `WindowManagement.framework` or the
+     bridged operation classes moved.
+   - `"movesAvailable" : true` but moves still revert after ~3s → the
+     transaction is silently rejected again (macOS tightened it).
+
+2. **Find the new entry points on the updated OS before touching code.**
+   The Objective-C classes are visible with a tiny harness
+   (`objc_getClass` + `class_copyMethodList` after `dlopen`-ing SkyLight);
+   yabai's issue #2788 / commit history is the reference for whatever
+   replaces them. Keep the three invariants learned in this port:
+   - `WindowManagement.framework` must be `dlopen`-ed **before** the
+     fallback bridge is created — SkyLight resolves its client class by
+     name only, and without the dlopen every operation silently no-ops
+     against a nil client.
+   - Never `unsafeBitCast` a Swift metatype (`AnyClass`) to a pointer:
+     it compiles to a runtime `brk` trap. Resolve classes through the
+     `dlsym`-ed raw `objc_getClass` (returns a plain pointer) and keep
+     every Objective-C value an untyped pointer.
+   - Do not reintroduce `SLSMoveWindowsToManagedSpace` or the Sonoma 14.5
+     `SLSSpaceSetCompatID` + `SLSSetWindowListWorkspace` pair: both are
+     silently rejected for ordinary processes with SIP enabled on macOS
+     15 and later (error 1006, no movement).
+
+3. **Update and rebuild.** Put the new names or signatures in
+   `native/NativeSpaces.swift`, then:
+   ```sh
+   make check && make build && make install
+   ```
+   `make install` only relaunches the app if it was already running; after
+   a crash loop start it manually with `open ~/Applications/XMonadMac.app`.
+
+4. **Verify.**
+   ```sh
+   xmonadctl doctor   # movesAvailable: true, movesReason: null
+   xmonadctl self-test
+   ```
+   Then `make ax-fixture`, focus the fixture window and press `M-S-2`: the
+   window must physically move to the second Space with no new failure
+   lines in `xmonadctl log`. While testing, confirm
+   `~/Library/Logs/DiagnosticReports/` gains no new XMonadMac reports.
+
+If the private interfaces are gone for good, switch the config to
+`nativeSpaces = False` (public-API virtual workspaces) or `tilingOnly = True`
+(Option B); both keep the session stable without code changes.
+
+**Note:** The private entry points used are:
+
+- `CGSMainConnectionID` (read)
+- `CGSCopyManagedDisplaySpaces` (read)
+- `CGSCopySpacesForWindows` (read)
+- `SLSSpaceGetType` (read; the move preflight rejects non-user Spaces)
+- `_AXUIElementGetWindow` (read, from HIServices)
+- WindowManagement.framework's `WMClientWindowManager` (loaded with `dlopen`;
+  the XPC client used for moves)
+- `SLSWindowManagementFallbackBridge` and
+  `SLSBridgedMoveWindowsToManagedSpaceOperation` (Objective-C classes in
+  SkyLight, resolved with the raw `objc_getClass` and called with
+  `objc_msgSend`)
+
+Everything is resolved at runtime, never linked. SIP stays enabled and no
+Dock injection or scripting addition is used.
 
 ---
 
@@ -354,18 +450,19 @@ with
 
 ## Summary Comparison
 
-| Capability | Option A (Read-Only CGS/SLS) | Option B (Public API / Tiling-Only) | Option C (SIP-Off + Dock Injection) |
+| Capability | Option A (CGS/SLS + WM Bridge) | Option B (Public API / Tiling-Only) | Option C (SIP-Off + Dock Injection) |
 |---|---|---|---|
 | SIP enabled | Yes | Yes | No |
 | Instant window restore on Space switch | Yes | Yes (tiling-only) / Partial | Yes |
 | Per-Space layout memory | Yes | No | Yes |
 | Zero Space-switch animation | No (Reduce Motion helps) | No | Yes |
-| `M-Shift-<n>` across native Spaces | No | No | Yes |
+| `M-Shift-<n>` across native Spaces | Yes (WM bridge) | No | Yes |
 | Eliminates cross-Space frame ambiguity | Yes | Partial (focused peer only) | Yes |
 | macOS upgrade resilience | Medium | High | Low |
 
 Options A and B are implemented as opt-in modes and are default off. Option A
-(`nativeSpaces = True`) needs read-only private symbols; Option B
+(`nativeSpaces = True`) needs read-only private symbols for Space identity
+plus the bridged WindowManagement transaction for moves; Option B
 (`tilingOnly = True` or `parkOnlyHides = True`) stays on public APIs. Option C
 (`fullSpaces = True`) implements the control-plane client for an external
 privileged backend; it does not itself disable SIP, inject into Dock, or ship

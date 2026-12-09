@@ -132,6 +132,34 @@ hotplug or mixed Retina.
   while a modifier is held. The diagnostic was removed after the measurement;
   the physical `M-2` -> `M-1` retest with the installed build is still
   outstanding.
+- 2026-12-09 cross-Space move report: `M-S-<n>` in `nativeSpaces = True` never
+  moved a window; bridge.log filled with "SkyLight API returned failure" on
+  every plan. Root cause: the assumed direct signatures are not callable here
+  — `SLSMoveWindow` is an Objective-C thunk, and
+  `SLSMoveWindowsToManagedSpace` as well as the Sonoma 14.5
+  `SLSSpaceSetCompatID` + `SLSSetWindowListWorkspace` pair are silently
+  rejected for ordinary processes with SIP enabled (error 1006, no
+  movement; Hammerspoon `hs.spaces` has the same breakage since macOS 15).
+  The shipped path is now the bridged WindowManagement transaction the Dock
+  itself uses (yabai issue #2788): `WindowManagement.framework` must be
+  explicitly dlopen'd (it holds the `WMClientWindowManager` XPC client;
+  SkyLight resolves that class by name, so without the dlopen the fallback
+  bridge silently forwards every operation to a nil client), then an
+  `SLSBridgedMoveWindowsToManagedSpaceOperation` is submitted through
+  `SLSWindowManagementFallbackBridge`. A standalone C harness moved the
+  AXFixture window Space 3 -> 1540 -> 3 on macOS 26.6.2 (25G83, arm64e, SIP
+  enabled), the membership read confirming each hop.
+  The first Swift port then crash-looped the app (three .ips reports,
+  EXC_BREAKPOINT brk #1 in NativeSpaceWriter.moveWindows on the
+  spaces-control queue about a second after each launch): unsafeBitCast of
+  the AnyClass metatype to a raw pointer compiles to a runtime trap on
+  this toolchain, and the checkpoint's pending move executed it at every
+  start. The fix dlsym's `objc_getClass` as a raw C function so every
+  Objective-C value stays an untyped pointer; a Swift standalone harness
+  then moved the AXFixture window 1540 -> 3 the same way, and the rebuilt
+  app (`make check`/`make build`/`make install`) has stayed alive with
+  `movesAvailable: true` and no further crash reports. The live `M-S-2`
+  keypress matrix row is still to be exercised by the user.
 - Recent regressions covered: transient AX eligibility reads, Settings focus
   takeover, popup-role classification and queued-hover invalidation. The log
   showed a known window briefly leaving with `eligible=false` and returning
@@ -199,7 +227,7 @@ display and Stage Manager off. TCC permission requires interactive consent.
 | Space switch / display wake | Rejects stale plans; preserves surviving workspace state |
 | `nativeSpaces = True` + trackpad Space switch | The display shows that Space's bound workspace; windows on the old Space stay put, with no unminimize animation |
 | `nativeSpaces` + `M-2` / `M-1` | Forwards Control-2/1; the view switch completes; with the shortcut disabled the log says so and the view returns after ~3s |
-| `nativeSpaces` + `M-S-2` | The window returns to its Space's workspace; bridge.log records the read-only refusal |
+| `nativeSpaces` + `M-S-2` | The window physically moves to the target Space and the view follows; if the bridge fails it returns after ~3s and bridge.log names the reason |
 | `nativeSpaces` + fullscreen Space | Tiling is suspended while the fullscreen Space is active and resumes on return |
 | `tilingOnly = True` + trackpad Space switch | The new Space's visible windows are tiled; the old Space's windows vanish from the layout with no Dock item and no hide |
 | `tilingOnly` + `M-2` / `M-S-2` | Refused and logged; the screen/window stays on its display's workspace |
