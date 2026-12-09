@@ -19,6 +19,10 @@ Spaces integration. An older helper ignores it and keeps virtual workspaces.
 must never park or minimize for a plan and restores any owned hides left by a
 previous virtual-workspace session. `parkOnly` (default false) asks it to park
 hidden windows without setting `AXMinimized`; see [SPACES.md](SPACES.md).
+`fullSpaces` (default false) enables the Option C control plane: the helper
+reuses the read-only Space read layer and sends switch/create/destroy/move
+requests to an external backend over the socket described below. The helper
+itself does not disable SIP or inject into Dock.
 
 ## Helper → engine
 
@@ -86,11 +90,41 @@ ignore it; older engines omit it and nothing is lifted.
 icon's tooltip (`macMenuBarPP`); otherwise the helper builds a workspace row.
 
 `activateSpace` (`{"display":10,"space":901}`), when present, asks the helper
-to select that native Space by forwarding the Mission Control shortcut
-(Control-`1`…`9`). It appears only in opt-in `nativeSpaces` sessions, when the
-workspace in view is bound to a Space the display is not showing. Read-only
-CGS cannot switch Spaces; the helper debounces the request and logs a failure
-if the Space does not change. Older helpers ignore it.
+to select that native Space. In read-only `nativeSpaces` sessions it forwards
+the Mission Control shortcut (Control-`1`…`9`); in `fullSpaces` it asks the
+external backend for an instant switch. It appears only when the workspace in
+view is bound to a Space the display is not showing. Older helpers ignore it.
+
+`moveWindows` (`[{"wid":2,"space":901}]`), when present, asks the `fullSpaces`
+backend to move those windows to the target native Spaces. It is absent in
+every other mode. The engine keeps those windows out of `frames`/`hide` while
+the request is outstanding and reverts a failed move after three seconds.
+Older helpers ignore it.
+
+### External Spaces backend
+
+`fullSpaces` helpers connect to
+`~/Library/Application Support/XMonadMac/spaces-control.sock` (owner-only
+directory) and exchange one JSON object per line, one connection per request:
+
+```json
+{"op":"ping"}
+{"op":"switch","display":2,"space":901}
+{"op":"create","display":2}
+{"op":"destroy","space":901}
+{"op":"moveWindow","window":41749,"space":901}
+```
+
+```json
+{"ok":true}
+{"ok":true,"space":902}
+{"ok":false,"error":"operation not permitted"}
+```
+
+The backend is installed and managed separately. This project does not ship,
+install or automate a SIP-disabling injector. A missing backend pauses the
+helper with the socket path; no arbitrary commands or window titles cross the
+socket.
 
 `checkpoint` is stored by the helper and returned in `restore`.
 `savedExtensions` contains persistent (type, `show`) pairs; absent means no
@@ -101,7 +135,9 @@ Helper restarts remap handles using public fingerprints.
 ## Control
 
 `ping`/`exit` helper→engine; `pong`/`command`/`movePointer` engine→helper.
-Commands: `close`, `reload`, `recompile`, `pause`, `quit`, `grab`. JSON is
+Commands: `close`, `reload`, `recompile`, `pause`, `quit`, `grab`,
+`createSpace`, and `destroySpace` (with a `space` field). `createSpace` and
+`destroySpace` are forwarded to the external `fullSpaces` backend. JSON is
 never executed as a shell command.
 
 `movePointer` carries `bounds` (clip box) and `focus` (window rectangle).

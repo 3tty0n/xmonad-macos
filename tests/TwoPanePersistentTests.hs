@@ -23,7 +23,8 @@ st0 = XState
   , borderOverrides = M.empty, keyGrab = Nothing, commands = []
   , extensibleState = M.empty, menuBarText = Nothing, unconfirmed = M.empty
   , nativeSpacesOn = False, nativeSpaceWorld = Nothing
-  , spaceBindings = M.empty, spaceSwitchPending = M.empty }
+  , spaceBindings = M.empty, spaceSwitchPending = M.empty
+  , spaceMovePending = M.empty }
 
 fullRect :: Rectangle
 fullRect = Rectangle 0 0 1000 800

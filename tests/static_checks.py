@@ -136,6 +136,16 @@ check('tilingOnly' in engine and 'checkModes' in engine,'Public tiling-only mode
 check('parkOnly' in ax and 'parkOnly' in app,'Park-only hide mode is not threaded through')
 check('tilingOnly' in wire and 'parkOnly' in wire,
       'The configure handshake does not carry the public modes')
+check('fullSpaces' in engine and 'planMoveWindows' in engine,
+      'The Option C control plane is missing from policy')
+check('SpacesControlRequest' in wire and 'SpacesControlClient' in app,
+      'The Option C backend client is not wired into the helper')
+check('native/SpacesControl.swift' in (root/'scripts/build-native.sh').read_text(),
+      'Native build omits the Spaces control client')
+native_code = ''.join(path.read_text() for path in (root/'native').glob('*.swift'))
+check('csrutil' not in native_code and 'task_for_pid' not in native_code
+      and 'mach_inject' not in native_code,
+      'The app must not disable SIP or inject into another process')
 check('session.json' in app or 'Paths.session' in app,'Helper-restart session persistence missing')
 check('additionalMouseBindings' in (root/'src/XMonad/Util/EZConfig.hs').read_text(),
       'additionalMouseBindings missing')

@@ -155,6 +155,7 @@ test-suite core-tests
   other-modules:
     CycleRecentWSTests
     DynamicWorkspacesTests
+    FullSpacesTests
     GroupNavigationTests
     MaximizeMinimizeTests
     MosaicTests

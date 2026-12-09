@@ -970,21 +970,46 @@ import Foundation
           "a native-Spaces snapshot carries the world")
     let planJSON = """
       {"type":"plan","generation":3,"epoch":1,"frames":[],"hide":[],"focus":null,
-       "workspace":"2","layout":"Tall","checkpoint":{},"activateSpace":{"display":10,"space":901}}
+       "workspace":"2","layout":"Tall","checkpoint":{},
+       "activateSpace":{"display":10,"space":901},
+       "moveWindows":[{"wid":2,"space":901}]}
       """
     let plan = try! JSONDecoder().decode(Plan.self, from: Data(planJSON.utf8))
     check(plan.activateSpace == SpaceSwitch(display: 10, space: 901),
           "a plan can ask for a forwarded native Space switch")
+    check(plan.moveWindows == [WindowMove(wid: 2, space: 901)],
+          "a plan can ask for a cross-Space window move")
+    if let moves = plan.moveWindows {
+      let bad = """
+        {"type":"plan","generation":3,"epoch":1,"frames":[],"hide":[],"focus":null,
+         "workspace":"2","layout":"Tall","checkpoint":{},
+         "moveWindows":[{"wid":99,"space":901}]}
+        """
+      rejects(try! JSONDecoder().decode(Plan.self, from: Data(bad.utf8)),
+              "a move outside the snapshot is rejected")
+      _ = moves
+    }
+
+    let switchRequest = SpacesControlRequest.switchSpace(display: 10, space: 901)
+    let requestObject = try! JSONSerialization.jsonObject(
+      with: JSONEncoder().encode(switchRequest)) as! [String: Any]
+    check(requestObject["op"] as? String == "switch"
+            && requestObject["display"] as? Int == 10
+            && requestObject["space"] as? UInt64 == 901,
+          "backend switch request encodes its display and Space")
+    let reply = try! JSONDecoder().decode(
+      SpacesControlReply.self, from: Data("{\"ok\":true,\"space\":902}".utf8))
+    check(reply.ok && reply.space == 902, "backend reply decodes")
     let configureJSON = """
       {"type":"configure","protocol":1,"keys":[],"mouseMask":8,
        "mouse":[{"mask":8,"button":1,"action":"move"}],"nativeSpaces":true,
-       "tilingOnly":true,"parkOnly":false}
+       "tilingOnly":true,"parkOnly":false,"fullSpaces":true}
       """
     let message = try! JSONDecoder().decode(EngineMessage.self, from: Data(configureJSON.utf8))
     if case .configure(_, _, _, let look) = message {
       check(look.nativeSpaces, "configure opts in to native Spaces")
-      check(look.tilingOnly && !look.parkOnly,
-            "configure carries the public tiling-only and park-only modes")
+      check(look.tilingOnly && !look.parkOnly && look.fullSpaces,
+            "configure carries the public and control-plane modes")
     } else {
       check(false, "configure message decoded as something else")
     }

@@ -43,7 +43,7 @@ hotplug or mixed Retina.
   and quit were confirmed.
 - Latest local checks (2026-12-08): `make check` and `make build` passed
   (with a workspace-local cabal index/store because this session could not
-  write the user's cabal cache); 488 portable Swift checks, 585 static checks,
+  write the user's cabal cache); 492 portable Swift checks, 590 static checks,
   the Haskell core tests (including the new `SpaceTests`) and the NDJSON
   integration.
 - 2026-12-01: overlay/always-in-front policy (system dialogs, accessory
@@ -91,6 +91,14 @@ hotplug or mixed Retina.
   configure in both directions. Neither was exercised on a desktop: Space
   switching, the no-hide rebuild, refused views, and park-only restore/sliver
   behavior are **not** desktop-verified.
+- 2026-12-09: Option C control plane implemented without SIP/Dock-injection
+  code. `fullSpaces` reuses the read-only Space world, sends switch/create/
+  destroy/move requests to an external Unix-socket backend, requests cross-
+  Space moves per plan with a three-second revert deadline, and pauses when
+  the backend is missing. `FullSpacesTests` covers mode validation, move
+  requests/success/revert, create/destroy commands and wire encoding. The
+  external backend itself does not exist in this repository, and no desktop
+  switch/create/move was attempted: **not** desktop-verified.
 - Recent regressions covered: transient AX eligibility reads, Settings focus
   takeover, popup-role classification and queued-hover invalidation. The log
   showed a known window briefly leaving with `eligible=false` and returning
@@ -99,7 +107,8 @@ hotplug or mixed Retina.
 **Not desktop-verified:** hotplug, mixed Retina, native Space transitions,
 the opt-in native-Spaces mode (Space follow, shortcut forwarding, no-minimize
 restore, multi-display binding), Option B (tiling-only rebuild/refusals and
-park-only restore), the 8s wedged-AX-queue exit path, crash
+park-only restore), the Option C external backend (switch/create/destroy/move,
+missing-backend pause), the 8s wedged-AX-queue exit path, crash
 injection between journal write and minimize confirmation, Magnifier,
 BoringWindows, NamedScratchpad, NoBorders, Settings/popup focus fixes,
 transient-read workspace/stack stability, floating-drag overlay repaint, the
@@ -162,6 +171,10 @@ display and Stage Manager off. TCC permission requires interactive consent.
 | `tilingOnly = True` + trackpad Space switch | The new Space's visible windows are tiled; the old Space's windows vanish from the layout with no Dock item and no hide |
 | `tilingOnly` + `M-2` / `M-S-2` | Refused and logged; the screen/window stays on its display's workspace |
 | `parkOnlyHides = True` + `M-2` then `M-1` | Windows return without the Dock unminimize animation; check for a Mission Control corner sliver |
+| `fullSpaces = True` without backend | The session pauses and the status/bridge.log names `spaces-control.sock` |
+| `fullSpaces` + external backend, `M-2` | Instant Space switch; no Mission Control animation |
+| `fullSpaces` + `M-S-2` | The window moves to that Space; with the backend stopped it returns after ~3s and logs |
+| `fullSpaces` + `createSpace` / `destroyCurrentSpace` | The Space appears/disappears in Mission Control and the next snapshot |
 | Native full-screen | Suspends tiling |
 | Temporary AX timeout | Does not re-adopt known windows or change their stack/workspace |
 

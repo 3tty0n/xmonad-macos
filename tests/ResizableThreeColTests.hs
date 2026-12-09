@@ -43,6 +43,7 @@ baseState = XState
   , nativeSpaceWorld = Nothing
   , spaceBindings = M.empty
   , spaceSwitchPending = M.empty
+  , spaceMovePending = M.empty
   }
   where plain = ResizableThreeCol 1 (3/100) (1/2) []
 

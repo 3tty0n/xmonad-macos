@@ -143,6 +143,46 @@ Finder is still minimized because it refuses position-only parking. The
 recovery journal is written before the park. This mode cannot be combined with
 `tilingOnly` or `nativeSpaces`; the engine rejects that configuration.
 
+### Full Spaces control (Option C control plane)
+
+`fullSpaces = True` enables instant Space switching, Space creation/deletion
+and cross-Space window moves through an **external** privileged backend:
+
+```haskell
+main = xmonad $ def { fullSpaces = True }
+```
+
+The helper listens to no socket; it **connects** to
+`~/Library/Application Support/XMonadMac/spaces-control.sock` and sends
+`ping`/`switch`/`create`/`destroy`/`moveWindow` requests. The backend is
+installed and managed by you; this project does not disable SIP, inject into
+Dock.app, call yabai, or ship that backend. If the socket is missing or `ping`
+fails, the session pauses with the path in `bridge.log` and the menu status.
+
+With a working backend:
+
+- `M-1..9` switches the native Space instantly instead of forwarding a
+  Mission Control shortcut.
+- `M-S-n` moves the focused window to the Space bound to the target workspace.
+  If the backend fails, the window returns after three seconds and the failure
+  is logged.
+- Workspace views and bindings behave as in `nativeSpaces`; per-Space layouts
+  are remembered.
+- `createSpace` and `destroyCurrentSpace` are exported from `XMonad.MacOS` for
+  custom keys:
+
+```haskell
+import XMonad.MacOS (createSpace, destroyCurrentSpace)
+  `additionalKeysP`
+    [ ("M-C-n", createSpace)
+    , ("M-C-d", destroyCurrentSpace) ]
+```
+
+The next snapshot reflects a created/destroyed Space. `fullSpaces` cannot be
+combined with `tilingOnly` or `parkOnlyHides`. The backend protocol is in
+[Protocol](PROTOCOL.md#external-spaces-backend); it receives only numeric
+display/Space/window identifiers.
+
 ## Displays and focus
 
 One virtual workspace per display by default. Screen 0 is the macOS primary.

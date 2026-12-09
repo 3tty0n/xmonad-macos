@@ -47,6 +47,10 @@ main = xmonad
         -- These are mutually exclusive with nativeSpaces and each other.
         -- , tilingOnly = True
         -- , parkOnlyHides = True
+        -- Option C control plane: instant switching/create/destroy/moves via
+        -- an externally installed privileged backend. No SIP/injection code is
+        -- shipped here. Pair with "M-C-n"/"M-C-d" createSpace/destroyCurrentSpace.
+        -- , fullSpaces = True
         , logHook = updatePointer (0.5, 0.5) (0, 0)
             >> broadcastMessage (SetMosaicResizeFactor (103/100))
             >> sendMessage RepairMosaicWeights -- one-time repair of old saved shares

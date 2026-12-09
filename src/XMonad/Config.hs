@@ -35,6 +35,7 @@ defaultConfig = XConfig
   , nativeSpaces = False
   , tilingOnly = False
   , parkOnlyHides = False
+  , fullSpaces = False
   }
 
 defaultMouse :: XConfig Layout -> M.Map (KeyMask, Button) MouseAction

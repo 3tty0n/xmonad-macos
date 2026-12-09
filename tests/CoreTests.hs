@@ -21,6 +21,7 @@ import XMonad.Layout.Mosaic
 import XMonad.Layout.ResizableThreeCol
 import CycleRecentWSTests (runCycleRecentWSTests)
 import DynamicWorkspacesTests (runDynamicWorkspacesTests)
+import FullSpacesTests (runFullSpacesTests)
 import GroupNavigationTests (runGroupNavigationTests)
 import MaximizeMinimizeTests (runMaximizeMinimizeTests)
 import MosaicTests (runMosaicTests)
@@ -799,6 +800,7 @@ main = do
   testAtomicRecompile
   runGroupNavigationTests
   runDynamicWorkspacesTests
+  runFullSpacesTests
   runCycleRecentWSTests
   runMaximizeMinimizeTests
   runMosaicTests

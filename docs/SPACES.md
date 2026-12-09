@@ -4,9 +4,11 @@ This document records the architectural options for using `xmonad-macos` alongsi
 macOS native Mission Control Spaces, including trade-offs in responsiveness,
 API stability, and System Integrity Protection (SIP) requirements.
 
-**Options A and B are implemented as opt-in modes.** The default remains the
-public-API virtual-workspace behavior described in [DESIGN.md](DESIGN.md).
-Option A uses read-only private symbols; Option B stays on public APIs.
+**Options A, B and the Option C control plane are implemented as opt-in
+modes.** The default remains the public-API virtual-workspace behavior
+described in [DESIGN.md](DESIGN.md). Option A uses read-only private symbols;
+Option B stays on public APIs; Option C talks to an externally installed
+privileged backend and does **not** disable SIP or inject into Dock.app.
 Set the corresponding field in `xmonad.hs` and rebuild/restart with a matching
 helper:
 
@@ -107,6 +109,12 @@ Spaces mode or (2) faster restoration for logical workspaces.
 ---
 
 ## Option C — Full Spaces Control (`yabai` + Scripting Addition Equivalent)
+
+> **Implemented as a client/control plane only.** This repository does not
+> currently ship, install, or automate the privileged backend described below
+> (SIP changes, Dock injection, or `yabai`). The app talks to an external
+> backend over a Unix socket and fails clearly when it is absent. See "Option C
+> control plane as implemented" below.
 
 Combine private CGS/SLS APIs with partial SIP disabling and Dock process
 injection (scripting addition) to control Space creation, deletion, instant
@@ -252,6 +260,85 @@ engine rejects the configuration with a clear error.
 ---
 ---
 
+## Option C control plane as implemented
+
+The project implements the policy/protocol side of Option C and deliberately
+does **not** contain a SIP-disabling tool, a Dock injector, or a `yabai` call.
+An external, separately-installed privileged backend owns those operations.
+The signed helper only talks to it over a user-owned Unix socket:
+
+```
+~/Library/Application Support/XMonadMac/spaces-control.sock
+```
+
+Enable the mode with:
+
+```haskell
+main = xmonad $ def { fullSpaces = True }
+```
+
+`fullSpaces` reuses the read-only Space/window identity from Option A to bind
+Space IDs to workspaces and follow active Spaces. It differs in what happens
+when a plan asks for a control action:
+
+- **Switch** (`activateSpace`): the helper sends `switch` to the backend
+  instead of forwarding Control-`1`…`9`. A backend can switch without the
+  Mission Control animation.
+- **Move a window across Spaces**: in every other mode a shift to a workspace
+  bound to another Space is reverted. In `fullSpaces` the plan carries
+  `moveWindows` with the target Space, the helper resolves the session handle
+  to its `CGWindowID` and asks the backend to move it. The policy keeps the
+  window out of placement/hide while the request is outstanding; a failed
+  request is reverted after three seconds with a log entry.
+- **Create/destroy**: `XMonad.MacOS.createSpace` and
+  `XMonad.MacOS.destroyCurrentSpace` queue helper commands. The backend
+  creates a Space on the focused display or destroys the Space bound to the
+  current workspace. The next snapshot shows the new world.
+
+### Backend contract
+
+One JSON object per line on each connection; the backend replies with one
+line and closes:
+
+```json
+{"op":"ping"}
+{"op":"switch","display":2,"space":901}
+{"op":"create","display":2}
+{"op":"destroy","space":901}
+{"op":"moveWindow","window":41749,"space":901}
+```
+
+```json
+{"ok":true}
+{"ok":true,"space":902}
+{"ok":false,"error":"operation not permitted"}
+```
+
+The helper never executes a command from the backend, never sends window
+titles, and only sends numeric display/Space/window identifiers. The socket
+lives in the app's owner-only support directory. The backend is a separate
+trust domain: it runs after the user has made the SIP/injection decision, and
+this repository neither performs nor verifies that decision.
+
+If the backend is missing or `ping` fails at startup, the helper pauses with a
+status naming the socket. If the read-only Space world fails after a working
+backend session, `fullSpaces` stops instead of silently reverting to virtual
+workspaces. A backend failure during an individual switch/move is logged; a
+move is reverted after its deadline. `fullSpaces` cannot be combined with
+`tilingOnly` or `parkOnlyHides`.
+
+### Limits
+
+- The backend is not shipped. Without it the mode is unavailable by design.
+- Space creation/deletion and animation-free switching depend on private
+  Apple interfaces and a privileged backend; a macOS update can break them.
+- Windows moved by the backend remain session handles; policy learns the new
+  Space on the next snapshot.
+- There is no title or arbitrary command channel to the backend.
+
+---
+---
+
 ## Summary Comparison
 
 | Capability | Option A (Read-Only CGS/SLS) | Option B (Public API / Tiling-Only) | Option C (SIP-Off + Dock Injection) |
@@ -264,8 +351,9 @@ engine rejects the configuration with a clear error.
 | Eliminates cross-Space frame ambiguity | Yes | Partial (focused peer only) | Yes |
 | macOS upgrade resilience | Medium | High | Low |
 
-Options A and B are implemented as separate opt-in modes and are default off.
-They are read-only: Space creation, deletion, and moving a window from one
-Space to another are not performed by `xmonad-macos`. Option A
+Options A and B are implemented as opt-in modes and are default off. Option A
 (`nativeSpaces = True`) needs read-only private symbols; Option B
-(`tilingOnly = True` or `parkOnlyHides = True`) stays on public APIs.
+(`tilingOnly = True` or `parkOnlyHides = True`) stays on public APIs. Option C
+(`fullSpaces = True`) implements the control-plane client for an external
+privileged backend; it does not itself disable SIP, inject into Dock, or ship
+the backend.

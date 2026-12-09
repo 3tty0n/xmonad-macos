@@ -54,6 +54,15 @@ restoring them skips the Dock animation at the cost of a Mission Control
 corner sliver. The two modes are mutually exclusive and cannot be combined
 with `nativeSpaces`; see [SPACES.md](SPACES.md).
 
+`fullSpaces = True` is the Option C control plane. It reuses the read-only
+Space identity for bindings and following, but sends switch/create/destroy/
+cross-Space-move requests to an external privileged backend over a Unix
+socket. This repository does not disable SIP, inject into Dock, call yabai, or
+ship that backend; the mode pauses with a clear status when the backend is
+absent, and stops rather than silently falling back if the Space world fails.
+Cross-Space moves are requested per plan and reverted after three seconds if
+the backend does not confirm them.
+
 A mod-drag floats a window the way upstream does, on motion: a mod-click
 that never moves only focuses, so a full-screen window is not left behind
 as a full-screen float that a checkpoint would restore forever.

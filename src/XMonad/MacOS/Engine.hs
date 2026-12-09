@@ -39,7 +39,7 @@ initialState c ds = XState
   , borderOverrides=M.empty, keyGrab=Nothing
   , commands=[], extensibleState=M.empty, menuBarText=Nothing
   , nativeSpacesOn=False, nativeSpaceWorld=Nothing
-  , spaceBindings=M.empty, spaceSwitchPending=M.empty }
+  , spaceBindings=M.empty, spaceSwitchPending=M.empty, spaceMovePending=M.empty }
   where
     ds' = if null ds then [DisplayInfo 0 (Rectangle 0 0 1 1)] else ds
     configured = nub (filter (not . null) $ workspaces c)
@@ -112,7 +112,8 @@ reconcile snap = do
       observed = observedWindows snap
       -- The helper must support the mode and policy must have asked for it.
       -- An older helper omits the flag, which keeps virtual workspaces.
-      native = nativeSpaces c && snapNativeSpaces snap
+      native = (nativeSpaces c || fullSpaces c) && snapNativeSpaces snap
+      fullControl = fullSpaces c && native
       tiling = tilingOnly c
       -- A failed or partial Space read keeps the previous world: reverting
       -- to minimization for one generation would journal hides the user did
@@ -134,8 +135,9 @@ reconcile snap = do
             Just ds | completeWorld ->
               bindSpaces (workspaces c) shownTags (spaceBindings previous) ds
             _ -> spaceBindings previous
-  when (nativeSpaces c && not (snapNativeSpaces snap) && generation previous < 0) $
-    trace "nativeSpaces is enabled, but this helper has no read-only Space support; using virtual workspaces"
+  when ((nativeSpaces c || fullSpaces c) && not (snapNativeSpaces snap)
+        && generation previous < 0) $
+    trace "native Space support is unavailable from this helper; using virtual workspaces"
   adoptSnapshot snap c previous observed native world bindings tiling now
   when (generation previous < 0 && not tiling) $ restoreSaved snap c observed
   when tiling $ do
@@ -145,7 +147,8 @@ reconcile snap = do
   unless restarted $ followFloatDrags previous observed
   when native $ do
     b <- gets spaceBindings
-    reconcileSpaceMembership b observed
+    reconcileSpaceMembership b fullControl now observed
+    pruneSpaceMoves b now observed
     followNativeSpaces b
   admitNewWindows c observed
   unless restarted $ announceChanges c previous observed
@@ -201,6 +204,11 @@ adoptSnapshot snap c previous observed native world bindings tiling now = put ba
   , spaceSwitchPending = M.filterWithKey
       (\sid until -> sid `S.notMember` active && until > now)
       (spaceSwitchPending previous)
+  , spaceMovePending =
+      if fullSpaces c && native
+        then M.filterWithKey (\w _ -> S.member w live)
+          (spaceMovePending previous)
+        else M.empty
   }
   where
     active = maybe S.empty activeSpaceIds world
@@ -419,19 +427,43 @@ ensureSpaceTags c bindings = modify $ \s ->
 -- logical workspace (M-S-n, doShift, a layout message) still lives on its
 -- native Space, so it is moved back rather than left visible outside every
 -- layout. Read-only Option A cannot move a window between native Spaces.
-reconcileSpaceMembership :: M.Map SpaceId WorkspaceId
+reconcileSpaceMembership :: M.Map SpaceId WorkspaceId -> Bool -> UTCTime
                          -> M.Map Window WindowInfo -> X ()
-reconcileSpaceMembership bindings infos = forM_ (M.toList infos) $ \(w, wi) -> do
-  s <- get
-  case windowSpace wi >>= (`M.lookup` bindings) of
-    Nothing -> pure ()
-    Just target -> case W.findTag w (windowset s) of
-      Just from | from /= target -> do
-        trace $ "Native Space policy: window " ++ show w ++ " belongs on workspace "
-             ++ show target ++ " (was " ++ show from
-             ++ "); read-only Spaces cannot move a window across native Spaces"
-        modify $ \st -> st {windowset = W.shiftWin target w (windowset st)}
-      _ -> pure ()
+reconcileSpaceMembership bindings fullControl now infos =
+  forM_ (M.toList infos) $ \(w, wi) -> do
+    s <- get
+    case windowSpace wi >>= (`M.lookup` bindings) of
+      Nothing -> pure ()
+      Just bound -> case W.findTag w (windowset s) of
+        Just from | from /= bound -> do
+          let targetSpace = spaceForTag bindings from
+              canMove = fullControl && maybe False (`M.member` bindings) targetSpace
+              expired = maybe False (\(_, until) -> until <= now)
+                (M.lookup w (spaceMovePending s))
+          if canMove && not expired
+            then pure ()  -- the plan asks the external backend to move it
+            else do
+              trace $ if fullControl && canMove
+                then "Full Spaces: backend move for window " ++ show w
+                     ++ " did not complete; returning it to workspace " ++ show bound
+                else "Native Space policy: window " ++ show w
+                     ++ " belongs on workspace " ++ show bound ++ " (was " ++ show from
+                     ++ "); this mode cannot move a window across native Spaces"
+              modify $ \st -> st {windowset = W.shiftWin bound w (windowset st)}
+        _ -> pure ()
+
+-- Drop move deadlines that succeeded or became irrelevant; keep a failed
+-- move until reconciliation has had a chance to revert it.
+pruneSpaceMoves :: M.Map SpaceId WorkspaceId -> UTCTime
+                -> M.Map Window WindowInfo -> X ()
+pruneSpaceMoves bindings now infos = modify $ \st ->
+  let resolved w = case M.lookup w infos >>= windowSpace of
+        Nothing -> True
+        Just sid -> case M.lookup sid bindings of
+          Nothing -> True
+          Just t -> W.findTag w (windowset st) == Just t
+      keep w (_, until) = until > now && not (resolved w)
+  in st {spaceMovePending = M.filterWithKey keep (spaceMovePending st)}
 
 -- Follow the active Space of every display: put the workspace bound to that
 -- Space on the screen. A Space switch only changes which workspace is shown;
@@ -544,8 +576,10 @@ makePlan = do
   s0 <- get
   now <- io getCurrentTime
   let native = nativeSpacesOn s0
+      fullControl = fullSpaces c && native
+      bindings = spaceBindings s0
       desired = if native
-                  then desiredSpaces (spaceBindings s0) (windowset s0)
+                  then desiredSpaces bindings (windowset s0)
                   else S.empty
       -- Only the Space a display is actually showing may be written to. A
       -- workspace tag can outlive its active Space (a pending M-2 request,
@@ -562,6 +596,19 @@ makePlan = do
         [(w, t) | wspace <- W.workspaces (windowset s0)
                 , let t = W.tag wspace
                 , w <- W.integrate' (W.stack wspace)]
+      -- A window the user shifted to a workspace bound to another Space can
+      -- really move there only through the Option C backend. Every other
+      -- mode reverts it in reconcileSpaceMembership.
+      moveRequests
+        | not fullControl = []
+        | otherwise =
+            [ WindowMove w target
+            | (w, wi) <- M.toList (windowInfo s0)
+            , Just bound <- [windowSpace wi >>= (`M.lookup` bindings)]
+            , Just from <- [M.lookup w currentTags]
+            , from /= bound
+            , Just target <- [spaceForTag bindings from]
+            ]
       allowed w
         | tilingOnly c = case M.lookup w (windowInfo s0) of
             Just wi -> case M.lookup (onDisplay wi) (displayAffinity s0) of
@@ -594,6 +641,14 @@ makePlan = do
       modify $ \st -> st {spaceSwitchPending =
         M.insert (switchSpace req) (addUTCTime 3 now) (spaceSwitchPending st)}
     _ -> pure ()
+  -- Start the failure deadline for each backend move. A repeat for the same
+  -- target does not extend it, so an unavailable backend cannot keep a
+  -- window stuck off its workspace forever.
+  forM_ moveRequests $ \m -> do
+    pending <- gets (M.lookup (moveWindow m) . spaceMovePending)
+    when (maybe True ((/= moveSpace m) . fst) pending) $
+      modify $ \st -> st {spaceMovePending = M.insert (moveWindow m)
+        (moveSpace m, addUTCTime 3 now) (spaceMovePending st)}
   -- Floating windows that must stay in front of the tiling: system dialogs
   -- and panels by classification, plus whatever the config marks.
   overlayList <- fmap concat $ forM floats $ \w -> do
@@ -623,6 +678,7 @@ makePlan = do
     , planWorkspaces = workspaceSummary c ws
     , planStatus = menuBarText s
     , planActivateSpace = switchReq
+    , planMoveWindows = moveRequests
     }
 
 -- The workspace each screen should show for its display's current Space.
@@ -878,6 +934,10 @@ checkModes c
       Left "parkOnlyHides does not apply to tilingOnly mode"
   | nativeSpaces c && parkOnlyHides c =
       Left "parkOnlyHides does not apply to nativeSpaces mode"
+  | fullSpaces c && tilingOnly c =
+      Left "fullSpaces and tilingOnly are mutually exclusive"
+  | fullSpaces c && parkOnlyHides c =
+      Left "parkOnlyHides does not apply to fullSpaces mode"
   | otherwise = Right ()
 
 checkWorkspaces :: XConfig Layout -> Either String ()
@@ -903,7 +963,10 @@ handshake c keymap = object
   ,"nativeSpaces" .= nativeSpaces c
   -- Public-API-only tiling mode and park-only hides; both are opt-in.
   ,"tilingOnly" .= tilingOnly c
-  ,"parkOnly" .= parkOnlyHides c]
+  ,"parkOnly" .= parkOnlyHides c
+  -- Option C control plane. The helper talks to an external privileged
+  -- backend; it never disables SIP or injects into Dock itself.
+  ,"fullSpaces" .= fullSpaces c]
 
 mouseActionName :: MouseAction -> String
 mouseActionName MouseMove = "move"

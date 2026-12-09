@@ -174,6 +174,16 @@ faster virtual-workspace alternative: hidden windows are parked without being
 minimized, so they return without the Dock animation, at the cost of a corner
 sliver in Mission Control. See [Spaces design](docs/SPACES.md).
 
+### Full Spaces control (Option C control plane)
+
+`fullSpaces = True` uses an **external** privileged backend for instant Space
+switching, Space creation/deletion and cross-Space window moves. The app
+connects to `~/Library/Application Support/XMonadMac/spaces-control.sock` and
+fails clearly when the backend is absent. This project does not disable SIP,
+inject into Dock.app, call yabai, or ship the backend. `createSpace` and
+`destroyCurrentSpace` are exported from `XMonad.MacOS` for custom keys. See
+[Spaces design](docs/SPACES.md) and [Protocol](docs/PROTOCOL.md).
+
 ## Commands
 
 `make` builds; `xmonad` drives a running instance.

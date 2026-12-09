@@ -715,6 +715,40 @@ struct SpaceSwitch: Codable, Equatable {
   var display: Int
   var space: UInt64
 }
+// Option C: a window the policy wants on another native Space. Only the
+// external control backend can perform it.
+struct WindowMove: Codable, Equatable {
+  var wid: UInt64
+  var space: UInt64
+}
+// The NDJSON contract with the external privileged Spaces backend. This
+// project ships the client and protocol, not a SIP-disabling injector.
+struct SpacesControlRequest: Codable, Equatable {
+  var op: String
+  var display: Int?
+  var space: UInt64?
+  var window: UInt32?
+  static var ping: SpacesControlRequest {
+    SpacesControlRequest(op: "ping", display: nil, space: nil, window: nil)
+  }
+  static func switchSpace(display: Int, space: UInt64) -> SpacesControlRequest {
+    SpacesControlRequest(op: "switch", display: display, space: space, window: nil)
+  }
+  static func createSpace(display: Int) -> SpacesControlRequest {
+    SpacesControlRequest(op: "create", display: display, space: nil, window: nil)
+  }
+  static func destroySpace(space: UInt64) -> SpacesControlRequest {
+    SpacesControlRequest(op: "destroy", display: nil, space: space, window: nil)
+  }
+  static func moveWindow(window: UInt32, space: UInt64) -> SpacesControlRequest {
+    SpacesControlRequest(op: "moveWindow", display: nil, space: space, window: window)
+  }
+}
+struct SpacesControlReply: Codable, Equatable {
+  var ok: Bool
+  var error: String?
+  var space: UInt64?
+}
 struct Plan: Decodable {
   var generation: Int, epoch: Int, frames: [Placement], hide: [UInt64]
   var focus: UInt64?, workspace: String, layout: String, checkpoint: JSONValue
@@ -738,6 +772,9 @@ struct Plan: Decodable {
   // Control shortcut. Absent from older engines and from virtual-workspace
   // sessions, so nothing is forwarded.
   var activateSpace: SpaceSwitch?
+  // Option C: cross-Space moves for the external control backend. Absent in
+  // every other mode.
+  var moveWindows: [WindowMove]?
 }
 // xmobar-style row: every workspace that holds windows, plus the current one.
 // "[2]" is current, a bare tag has windows, so an empty desktop stays quiet.
@@ -799,6 +836,9 @@ struct Appearance {
   // Opt-in read-only native-Space integration. The private SkyLight symbols
   // are loaded only when this is true.
   var nativeSpaces = false
+  // Option C control plane: use the external Spaces backend for switching,
+  // creation, destruction and cross-Space moves. No SIP/Dock work here.
+  var fullSpaces = false
   // Public-API tiling-only Spaces: never park or minimize for a plan.
   var tilingOnly = false
   // Faster virtual-workspace switching: park without AXMinimized.
@@ -811,13 +851,13 @@ struct MouseBind: Codable, Equatable {
 enum EngineMessage: Decodable {
   case configure(Int, [KeyBinding], [MouseBind], Appearance)
   case plan(Plan)
-  case command(String, UInt64?)
+  case command(String, UInt64?, UInt64?)
   case pong
   case movePointer(Rect, Rect)
   private enum CodingKeys: String, CodingKey {
-    case type, `protocol`, keys, mouseMask, mouse, name, wid
+    case type, `protocol`, keys, mouseMask, mouse, name, wid, space
     case borderWidth, borderColor, normalBorderColor, focusFollowsMouse, nativeSpaces
-    case tilingOnly, parkOnly
+    case tilingOnly, parkOnly, fullSpaces
     case mask, button, action, bounds, focus
   }
   init(from decoder: Decoder) throws {
@@ -833,6 +873,7 @@ enum EngineMessage: Decodable {
         focusFollowsMouse: try c.decodeIfPresent(Bool.self, forKey: .focusFollowsMouse) ?? false,
         mouse: mouse,
         nativeSpaces: try c.decodeIfPresent(Bool.self, forKey: .nativeSpaces) ?? false,
+        fullSpaces: try c.decodeIfPresent(Bool.self, forKey: .fullSpaces) ?? false,
         tilingOnly: try c.decodeIfPresent(Bool.self, forKey: .tilingOnly) ?? false,
         parkOnly: try c.decodeIfPresent(Bool.self, forKey: .parkOnly) ?? false)
       self = .configure(
@@ -843,7 +884,8 @@ enum EngineMessage: Decodable {
     case "command":
       self = .command(
         try c.decode(String.self, forKey: .name),
-        try c.decodeIfPresent(UInt64.self, forKey: .wid))
+        try c.decodeIfPresent(UInt64.self, forKey: .wid),
+        try c.decodeIfPresent(UInt64.self, forKey: .space))
     case "movePointer":
       self = .movePointer(
         try c.decode(Rect.self, forKey: .bounds),
@@ -888,6 +930,17 @@ struct PlanSafety {
       target.display <= 0 || target.space == 0
     {
       throw WireError.invalid("Invalid native Space switch request")
+    }
+    if let moves = p.moveWindows {
+      guard moves.count <= 10_000 else {
+        throw WireError.invalid("Unreasonable move list")
+      }
+      guard Set(moves.map(\.wid)).count == moves.count,
+        moves.allSatisfy({ $0.space != 0 })
+      else { throw WireError.invalid("Invalid cross-Space move request") }
+      guard Set(moves.map(\.wid)).isSubset(of: active) else {
+        throw WireError.invalid("Move refers to a window outside the current snapshot")
+      }
     }
     // A width may name a window this plan does not place. A layout keeps
     // its hidden set across passes, so when a workspace empties it states

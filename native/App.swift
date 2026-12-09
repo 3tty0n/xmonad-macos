@@ -272,6 +272,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var nativeSpacesActive = false
   private var tilingOnly = false
   private var parkOnly = false
+  private let spacesControlQueue = DispatchQueue(
+    label: "org.xmonad.XMonadMac.spaces-control", qos: .userInitiated)
+  private var fullSpaces = false
+  private var spacesControlReady = false
+  private var lastSpaceMoveRequests: [UInt64: (space: UInt64, at: Date)] = [:]
   private var lastSpaces: [NativeSpaceDisplay] = []
   private var lastSpaceSwitch: (space: UInt64, at: Date)?
   private var pruneLogs =
@@ -512,6 +517,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       "scanCooling": lastScanMetrics.appsCoolingDown,
       "scanTimeouts": lastScanMetrics.appsTimedOut,
       "nativeSpaces": nativeSpacesActive,
+      "fullSpaces": fullSpaces,
+      "spacesControlReady": spacesControlReady,
       "tilingOnly": tilingOnly,
       "parkOnly": parkOnly,
       "spaceWorld": lastSpaces.map {
@@ -738,6 +745,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         width: look.borderWidth, color: look.borderColor, normal: look.normalBorderColor)
       borderDefaultWidth = border.width
       nativeSpacesEnabled = look.nativeSpaces
+      fullSpaces = look.fullSpaces
       tilingOnly = look.tilingOnly
       parkOnly = look.parkOnly
       if tilingOnly {
@@ -750,14 +758,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           "parkOnlyHides is on: hidden windows stay parked off-screen; "
             + "Mission Control may still show a corner sliver")
       }
-      if !nativeSpacesEnabled {
+      if !(nativeSpacesEnabled || fullSpaces) {
         nativeSpacesActive = false
         lastSpaces = []
+        spacesControlReady = false
       } else if !NativeSpaceReader.shared.available {
         logMessage(
           "nativeSpaces is enabled, but read-only SkyLight Spaces are unavailable: "
             + (NativeSpaceReader.shared.unavailableReason ?? "unknown reason")
             + "; virtual workspaces stay in use")
+      }
+      if fullSpaces {
+        if !NativeSpaceReader.shared.available {
+          pause(
+            reason: "Full Spaces requires read-only Space support: "
+              + (NativeSpaceReader.shared.unavailableReason ?? "unknown reason"))
+          return
+        }
+        spacesControlReady = false
+        let path = SpacesControlClient.shared.socketPath
+        spacesControlQueue.async { [weak self] in
+          var ready = false
+          for _ in 0..<5 {
+            if SpacesControlClient.shared.probe() {
+              ready = true
+              break
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+          }
+          DispatchQueue.main.async {
+            guard let self = self, self.running, self.fullSpaces else { return }
+            self.spacesControlReady = ready
+            if ready {
+              logMessage("Full Spaces backend ready at \(path)")
+            } else {
+              self.pause(
+                reason: "Full Spaces backend unavailable at \(path); "
+                  + "install and start the external backend")
+            }
+          }
+        }
       }
       pointer.setHover(look.focusFollowsMouse)
       configured = true
@@ -779,6 +819,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let target = plan.activateSpace {
           logMessage("DRY-RUN ignored native Space switch display=\(target.display) space=\(target.space)")
         }
+        if let moves = plan.moveWindows, !moves.isEmpty {
+          logMessage("DRY-RUN ignored \(moves.count) cross-Space window move(s)")
+        }
         do {
           try PlanSafety.validate(plan, active: Set(lastSnapshot?.windows.map(\.wid) ?? []))
         } catch {
@@ -798,6 +841,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let row = workspaces.isEmpty ? plan.workspace : workspaceRow(workspaces)
       setStatus(plan.status ?? "\(row) · \(plan.layout)")
       if let target = plan.activateSpace { requestSpaceSwitch(target) }
+      if let moves = plan.moveWindows, !moves.isEmpty { requestWindowMoves(moves) }
       axBusySince = axBusySince ?? Date()
       axQueue.async { [weak self] in
         guard let self = self else { return }
@@ -823,15 +867,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           DispatchQueue.main.async { self.pause(reason: "Unsafe plan rejected: \(error)") }
         }
       }
-    case .command("grab", _):
+    case .command("grab", _, _):
       keyboard.grabNext(for: 5)
-    case .command(let name, let wid):
+    case .command(let name, let wid, let space):
       if dryRun {
         logMessage("DRY-RUN ignored command: \(name)")
         return
       }
       switch name {
       case "close": if let wid = wid { axQueue.async { [weak self] in self?.store.close(wid) } }
+      case "createSpace": requestCreateSpace()
+      case "destroySpace":
+        if let space = space { requestDestroySpace(space) }
+        else { logMessage("destroySpace command is missing its Space ID") }
       case "recompile": recompileConfig()
       case "reload": reloadEngine()
       case "quit": NSApp.terminate(nil)
@@ -1130,7 +1178,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       guard let self = self else { return }
       let result = self.store.scan(
         apps: apps, displays: displays, generation: seq, epoch: ep,
-        nativeSpaces: self.nativeSpacesEnabled, tilingOnly: self.tilingOnly,
+        nativeSpaces: self.nativeSpacesEnabled || self.fullSpaces,
+        tilingOnly: self.tilingOnly,
         parkOnly: self.parkOnly)
       let prints = self.store.fingerprints()
       DispatchQueue.main.async {
@@ -1145,6 +1194,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.lastStack = result.stack
         self.lastScanMetrics = result.metrics
         self.nativeSpacesActive = result.nativeSpaces
+        if self.fullSpaces && !result.nativeSpaces {
+          self.pause(
+            reason: "Full Spaces: native Space read unavailable; "
+              + "stopping instead of falling back to virtual workspaces")
+          return
+        }
         if result.nativeSpaces {
           if let spaces = result.spaces { self.lastSpaces = spaces }
         } else {
@@ -1267,6 +1322,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     if let last = lastSpaceSwitch, last.space == target.space,
       now.timeIntervalSince(last.at) < 0.9
     { return }
+    if fullSpaces {
+      guard spacesControlReady else {
+        logMessage("Full Spaces backend is not ready; switch request dropped")
+        return
+      }
+      lastSpaceSwitch = (target.space, now)
+      logMessage("Full Spaces switch: display \(target.display) Space \(target.space)")
+      spacesControlQueue.async {
+        let reply = SpacesControlClient.shared.send(
+          .switchSpace(display: target.display, space: target.space))
+        if reply?.ok != true {
+          DispatchQueue.main.async {
+            logMessage(
+              "Full Spaces switch failed: \(reply?.error ?? "no backend reply")")
+          }
+        }
+      }
+      return
+    }
     let displays = lastSpaces.isEmpty
       ? (NativeSpaceReader.shared.displaySpaces() ?? []) : lastSpaces
     guard let display = displays.first(where: { $0.display == target.display }) else {
@@ -1295,6 +1369,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           logMessage(
             "Native Space switch did not happen; enable Mission Control shortcuts "
               + "or switch Spaces natively")
+        }
+      }
+    }
+  }
+  // Option C cross-Space moves. The engine excludes these windows from the
+  // normal plan, so this is the only write path for them.
+  private func requestWindowMoves(_ moves: [WindowMove]) {
+    guard fullSpaces else { return }
+    guard spacesControlReady else {
+      logMessage("Full Spaces backend is not ready; window move request dropped")
+      return
+    }
+    let now = Date()
+    lastSpaceMoveRequests = lastSpaceMoveRequests.filter {
+      now.timeIntervalSince($0.value.at) < 10
+    }
+    var requests: [(CGWindowID, UInt64)] = []
+    for move in moves {
+      guard let windowID = lastSnapshot?.windows
+        .first(where: { $0.wid == move.wid })?.cgWindowID
+      else {
+        logMessage("Full Spaces: no CGWindowID for window \(move.wid); move skipped")
+        continue
+      }
+      if let last = lastSpaceMoveRequests[move.wid], last.space == move.space,
+        now.timeIntervalSince(last.at) < 1.0
+      { continue }
+      lastSpaceMoveRequests[move.wid] = (move.space, now)
+      requests.append((windowID, move.space))
+    }
+    guard !requests.isEmpty else { return }
+    spacesControlQueue.async {
+      for (windowID, space) in requests {
+        let reply = SpacesControlClient.shared.send(
+          .moveWindow(window: windowID, space: space))
+        if reply?.ok != true {
+          DispatchQueue.main.async {
+            logMessage(
+              "Full Spaces move failed for CGWindow \(windowID) to Space \(space): "
+                + (reply?.error ?? "no backend reply"))
+          }
+        }
+      }
+    }
+  }
+  private func requestCreateSpace() {
+    guard fullSpaces else {
+      logMessage("createSpace: fullSpaces is not enabled")
+      return
+    }
+    guard spacesControlReady else {
+      logMessage("createSpace: Full Spaces backend is not ready")
+      return
+    }
+    let focused = lastSnapshot?.focused
+    let display = focused.flatMap { wid in
+      lastSnapshot?.windows.first(where: { $0.wid == wid })?.onDisplay
+    } ?? lastSpaces.first?.display ?? Int(CGMainDisplayID())
+    spacesControlQueue.async {
+      let reply = SpacesControlClient.shared.send(.createSpace(display: display))
+      DispatchQueue.main.async {
+        if reply?.ok == true {
+          let created = reply?.space.map { " Space \($0)" } ?? ""
+          logMessage("Full Spaces created\(created) on display \(display)")
+        } else {
+          logMessage("Full Spaces create failed: \(reply?.error ?? "no backend reply")")
+        }
+      }
+    }
+  }
+  private func requestDestroySpace(_ space: UInt64) {
+    guard fullSpaces else {
+      logMessage("destroySpace: fullSpaces is not enabled")
+      return
+    }
+    guard spacesControlReady else {
+      logMessage("destroySpace: Full Spaces backend is not ready")
+      return
+    }
+    spacesControlQueue.async {
+      let reply = SpacesControlClient.shared.send(.destroySpace(space: space))
+      DispatchQueue.main.async {
+        if reply?.ok != true {
+          logMessage("Full Spaces destroy failed: \(reply?.error ?? "no backend reply")")
         }
       }
     }

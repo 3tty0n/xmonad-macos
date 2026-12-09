@@ -71,6 +71,14 @@ data SpaceSwitch = SpaceSwitch
   deriving (Show, Eq)
 instance ToJSON SpaceSwitch where
   toJSON s = object ["display" .= switchDisplay s, "space" .= switchSpace s]
+-- A window the policy wants moved to another native Space. Only the Option C
+-- control plane can execute it; the helper resolves the session handle to its
+-- CGWindowID and asks the external backend.
+data WindowMove = WindowMove
+  { moveWindow :: !Window, moveSpace :: !SpaceId }
+  deriving (Show, Eq)
+instance ToJSON WindowMove where
+  toJSON m = object ["wid" .= moveWindow m, "space" .= moveSpace m]
 -- What the helper should make true: place these, hide the rest, focus at most
 -- one, and show this workspace row.
 data Plan = Plan
@@ -94,6 +102,9 @@ data Plan = Plan
   -- native Space than the one on screen, so the helper should forward the
   -- native switch shortcut. Nothing in ordinary virtual-workspace mode.
   , planActivateSpace :: Maybe SpaceSwitch
+  -- Option C: cross-Space moves to ask the external backend. Empty in every
+  -- other mode, and omitted from the wire when empty.
+  , planMoveWindows :: [WindowMove]
   } deriving (Show)
 instance ToJSON Plan where
   toJSON p = object $
@@ -107,6 +118,7 @@ instance ToJSON Plan where
     ,"workspaces" .= planWorkspaces p]
     ++ maybe [] (\t -> ["status" .= t]) (planStatus p)
     ++ maybe [] (\s -> ["activateSpace" .= s]) (planActivateSpace p)
+    ++ if null (planMoveWindows p) then [] else ["moveWindows" .= planMoveWindows p]
 commandJSON :: NativeCommand -> Value
 commandJSON c = case c of
   Close w -> object ["type" .= ("command" :: String),"name" .= ("close" :: String),"wid" .= w]
@@ -115,6 +127,10 @@ commandJSON c = case c of
   Quit -> named "quit"
   TogglePause -> named "pause"
   GrabKeyboard -> named "grab"
+  CreateSpace -> named "createSpace"
+  DestroySpace sid ->
+    object ["type" .= ("command" :: String),"name" .= ("destroySpace" :: String)
+           ,"space" .= sid]
   MovePointer bounds focus ->
     object ["type" .= ("movePointer" :: String), "bounds" .= bounds, "focus" .= focus]
   where named n = object ["type" .= ("command" :: String),"name" .= (n :: String)]

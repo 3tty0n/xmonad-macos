@@ -77,11 +77,18 @@ data XConfig l = XConfig
   -- AXMinimized. A corner sliver can remain in Mission Control. Valid only in
   -- the default virtual-workspace mode.
   , parkOnlyHides :: Bool
+  -- Option C control plane: full native Space control through an external
+  -- privileged backend over a Unix socket. This build neither disables SIP
+  -- nor injects into Dock; the backend is installed and managed separately,
+  -- and the session fails clearly when it is absent.
+  , fullSpaces :: Bool
   }
 data XConf = XConf { config :: XConfig Layout }
 
 data NativeCommand = Close Window | Reload | Recompile | Quit | TogglePause | GrabKeyboard
   | MovePointer Rectangle Rectangle  -- ^ clip the pointer into this box, unless it is on this window
+  | CreateSpace
+  | DestroySpace SpaceId
   deriving (Eq, Show)
 -- Everything policy knows: the window set, the last observation of the world,
 -- and what the helper still has to be told.
@@ -131,6 +138,9 @@ data XState = XState
   -- Spaces a plan asked the helper to select, with the wall-clock instant the
   -- request stops suppressing the active-Space follow.
   , spaceSwitchPending :: M.Map SpaceId UTCTime
+  -- Option C: a cross-Space window move asked of the external backend, with
+  -- the instant after which a failed move is reverted.
+  , spaceMovePending :: M.Map Window (SpaceId, UTCTime)
   }
 -- Upstream's extensible state, as used by XMonad.Util.ExtensibleState.
 class Typeable a => ExtensionClass a where
