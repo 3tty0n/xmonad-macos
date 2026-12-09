@@ -167,8 +167,8 @@ runSpaceTests = do
   check "a logically minimized window on the active Space is still parked"
     (planHide p4m == [1])
 
-  -- A shift to another workspace is now possible through the private SkyLight
-  -- API. When a move is pending, the window stays on the new workspace until
+  -- A shift to another workspace is now possible through the WindowManagement
+  -- bridge. When a move is pending, the window stays on the new workspace until
   -- the move completes or times out.
   let shifted = s1 {windowset = W.shiftWin "2" 1 (windowset s1)}
       farFuture = read "2035-01-01 00:00:00"
@@ -178,6 +178,32 @@ runSpaceTests = do
     (W.findTag 1 (windowset corrected) == Just "2")
   check "restoring Space membership leaves the other Space's window alone"
     (W.findTag 2 (windowset corrected) == Just "2")
+
+  -- A shift to a workspace with no bound Space (a configured tag beyond the
+  -- last Space, or one whose Space was destroyed) can move nothing: the plan
+  -- requests no move and hides nothing, and reconciliation returns the
+  -- window to the workspace of its own Space.
+  let cfg9 = cfg {workspaces = ["1","2","9"]}
+      conf9 = XConf cfg9
+      snap9 g ws = Snapshot g 1 [DisplayInfo 10 screen] ws (Just 1) Nothing
+        True (Just [DisplaySpaces 10 900 [SpaceInfo 900 0, SpaceInfo 901 0]])
+  (_, s9) <- runX conf9 (initialState cfg9 [DisplayInfo 10 screen])
+    (reconcile (snap9 1 [wi 1 (Just 900), wi 2 (Just 901)]))
+  check "a configured tag without a Space has no binding"
+    (spaceForTag (spaceBindings s9) "9" == Nothing
+      && spaceForTag (spaceBindings s9) "2" == Just 901)
+  let shifted9 = s9 {windowset = W.shiftWin "9" 1 (windowset s9)}
+  p9 <- fst <$> runX conf9 shifted9 makePlan
+  check "a shift to a Space-less workspace requests no move"
+    (planMoveWindows p9 == [])
+  check "a window shifted to a Space-less workspace is left alone"
+    (planHide p9 == [] && null (planFrames p9))
+  (_, reverted9) <- runX conf9 shifted9
+    (reconcile (snap9 2 [wi 1 (Just 900), wi 2 (Just 901)]))
+  check "reconciliation returns the window to its own Space's workspace"
+    (W.findTag 1 (windowset reverted9) == Just "1")
+  check "shifting to a tag that does not exist is a no-op"
+    (W.findTag 1 (W.shiftWin "7" 1 (windowset s9)) == Just "1")
 
   -- Two displays: each screen follows its own active Space, and switching
   -- one display's Space does not move the other screen or the focus.
