@@ -103,7 +103,10 @@ hotplug or mixed Retina.
   applied one plan, then paused after the probe, which moved windows/focus.
   Fixed by holding plans and keyboard/pointer taps until the backend's `ping`
   succeeds; the helper now pauses with the socket path and leaves the desktop
-  untouched. `plansAllowed` is unit-tested.
+  untouched. `plansAllowed` is unit-tested. After switching the test config to
+  `nativeSpaces = True` and installing that build, status showed
+  running/configured with epoch/generation advancing, and the snapshot's
+  focused window PID matched the frontmost application PID.
 - Recent regressions covered: transient AX eligibility reads, Settings focus
   takeover, popup-role classification and queued-hover invalidation. The log
   showed a known window briefly leaving with `eligible=false` and returning
