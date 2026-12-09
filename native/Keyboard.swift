@@ -35,11 +35,15 @@ final class KeyboardTap {
   private var suppressSystem = false
   private var logKeys = false
   private var grabUntil: Date?
+  // Physical modifier state from flagsChanged/key events. The Option used for
+  // XMonadMac bindings is often still held when a plan asks for a native
+  // Space switch; synthetic Control-1..9 must not become Control-Option-1..9.
+  private var liveMask = 0
   private lazy var tap = EventTap(
     name: "XMonadMac keyboard event tap",
     failure:
       "Keyboard event tap failed. Check Accessibility/Input Monitoring permissions, then restart.",
-    types: [.keyDown, .keyUp],
+    types: [.keyDown, .keyUp, .flagsChanged],
     handler: { [weak self] type, event in
       guard let self = self else { return Unmanaged.passUnretained(event) }
       return self.handle(type, event)
@@ -84,6 +88,13 @@ final class KeyboardTap {
     logKeys = value
     lock.unlock()
   }
+  // Called from the event-tap thread and read by the main thread before a
+  // synthetic Space shortcut.
+  func currentModifiers() -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return liveMask
+  }
   func start() {
     tap.onReady = { [weak self] in self?.onReady?() }
     tap.onFailure = { [weak self] problem in self?.onFailure?(problem) }
@@ -99,6 +110,11 @@ final class KeyboardTap {
     let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
     let mask = modifierBits(event.flags)
     lock.lock()
+    liveMask = mask
+    if type == .flagsChanged {
+      lock.unlock()
+      return Unmanaged.passUnretained(event)
+    }
     if type == .keyUp {
       let consumed = swallowed.remove(code) != nil
       lock.unlock()

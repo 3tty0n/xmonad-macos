@@ -43,7 +43,7 @@ hotplug or mixed Retina.
   and quit were confirmed.
 - Latest local checks (2026-12-08): `make check` and `make build` passed
   (with a workspace-local cabal index/store because this session could not
-  write the user's cabal cache); 495 portable Swift checks, 590 static checks,
+  write the user's cabal cache); 496 portable Swift checks, 590 static checks,
   the Haskell core tests (including the new `SpaceTests`) and the NDJSON
   integration.
 - 2026-12-01: overlay/always-in-front policy (system dialogs, accessory
@@ -113,6 +113,14 @@ hotplug or mixed Retina.
   and migration. After reinstalling, status showed `[1]`, the session held
   `[[3,"1"],[1540,"2"]]` with scheme 3, and the migrated windows were placed
   on workspace 1.
+- 2026-12-09 key-forwarding report: `M-2` then `M-1` was unstable because the
+  synthetic Control-`1`…`9` was posted while Option was still held, producing
+  Control-Option-`n`, and it relied only on event flags. The helper now tracks
+  physical modifiers through `.flagsChanged`, waits for them to clear (bounded
+  to 1.2s), coalesces pending targets, and posts a real Control chord from a
+  private event source. A controlled probe switched Space 3 -> 1540 -> 3 and
+  observed the WindowServer Space each time. The installed helper has not yet
+  been re-tested with the physical `M-2` -> `M-1` sequence by the user.
 - Recent regressions covered: transient AX eligibility reads, Settings focus
   takeover, popup-role classification and queued-hover invalidation. The log
   showed a known window briefly leaving with `eligible=false` and returning

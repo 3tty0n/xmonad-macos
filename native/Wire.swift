@@ -749,6 +749,12 @@ struct SpacesControlReply: Codable, Equatable {
   var error: String?
   var space: UInt64?
 }
+// Synthetic Control-1..9 for Mission Control must not be sent while the user
+// still holds Option/Shift/Command from the XMonadMac binding; the system
+// would see Control-Option-1 rather than the Space shortcut.
+func modifiersAreClear(_ mask: Int) -> Bool {
+  mask & (1 | 4 | 8 | 64) == 0
+}
 // A fullSpaces session must not apply an engine plan before the external
 // backend has answered: the failed probe would then pause after tiling and
 // moving focus, which is exactly the "focus leaves on launch" failure.

@@ -280,6 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var lastSpaceMoveRequests: [UInt64: (space: UInt64, at: Date)] = [:]
   private var lastSpaces: [NativeSpaceDisplay] = []
   private var lastSpaceSwitch: (space: UInt64, at: Date)?
+  private var spaceSwitchWaitToken = UUID()
   private var pruneLogs =
     UserDefaults.standard.object(forKey: pruneLogsDefaultsKey) as? Bool ?? true
   private var axBusySince: Date?
@@ -1375,23 +1376,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     if display.current == target.space { return }
     lastSpaceSwitch = (target.space, now)
+    let token = UUID()
+    spaceSwitchWaitToken = token
     logMessage(
       "Native Space switch: display \(target.display) Space \(target.space) via Control-\(index)")
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+      self?.postNativeSwitchWhenClear(target, index: index, token: token, attempt: 0)
+    }
+  }
+  // Wait for the Option/Shift/Command used for the binding to be released.
+  // Posting immediately produces Control-Option-1 while the user still holds
+  // Option, which Mission Control does not match.
+  private func postNativeSwitchWhenClear(
+    _ target: SpaceSwitch, index: Int, token: UUID, attempt: Int
+  ) {
+    guard running, !dryRun, spaceSwitchWaitToken == token,
+      lastSpaceSwitch?.space == target.space
+    else { return }
+    if modifiersAreClear(keyboard.currentModifiers()) || attempt >= 60 {
+      if NativeSpaceReader.shared.currentSpace(display: target.display) == target.space { return }
+      postControlNumber(index)
+      verifyNativeSpaceSwitch(target)
+      return
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+      self?.postNativeSwitchWhenClear(
+        target, index: index, token: token, attempt: attempt + 1)
+    }
+  }
+  private func verifyNativeSpaceSwitch(_ target: SpaceSwitch) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
       guard let self = self, self.running,
         self.lastSpaceSwitch?.space == target.space
       else { return }
-      if NativeSpaceReader.shared.currentSpace(display: target.display) == target.space { return }
-      postControlNumber(index)
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-        guard let self = self, self.running else { return }
-        if let current = NativeSpaceReader.shared.currentSpace(display: target.display),
-          current != target.space
-        {
-          logMessage(
-            "Native Space switch did not happen; enable Mission Control shortcuts "
-              + "or switch Spaces natively")
-        }
+      if let current = NativeSpaceReader.shared.currentSpace(display: target.display),
+        current != target.space
+      {
+        logMessage(
+          "Native Space switch did not happen; enable Mission Control shortcuts "
+            + "or switch Spaces natively")
       }
     }
   }
@@ -1484,13 +1507,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let ascii = Character(String(number)).asciiValue,
       let code = keyCodeForSym[Int(ascii)]
     else { return }
-    let source = CGEventSource(stateID: .hidSystemState)
-    for down in [true, false] {
-      guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
-      else { continue }
-      event.flags = .maskControl
+    // A private source keeps the hardware modifier state out of the event;
+    // the physical chord is posted as well in case a system handler wants a
+    // real Control transition rather than only the event flags.
+    let source = CGEventSource(stateID: .privateState)
+    func post(_ virtualKey: CGKeyCode, down: Bool, flags: CGEventFlags) {
+      guard let event = CGEvent(
+        keyboardEventSource: source, virtualKey: virtualKey, keyDown: down)
+      else { return }
+      event.flags = flags
       event.post(tap: .cghidEventTap)
     }
+    post(59, down: true, flags: .maskControl)  // left Control
+    post(code, down: true, flags: .maskControl)
+    post(code, down: false, flags: .maskControl)
+    post(59, down: false, flags: [])
   }
   private func pause(reason: String) {
     sleepPaused = false

@@ -1000,6 +1000,8 @@ import Foundation
     let reply = try! JSONDecoder().decode(
       SpacesControlReply.self, from: Data("{\"ok\":true,\"space\":902}".utf8))
     check(reply.ok && reply.space == 902, "backend reply decodes")
+    check(modifiersAreClear(0) && !modifiersAreClear(8) && !modifiersAreClear(4 | 64),
+          "a synthetic Space shortcut waits for physical modifiers")
     check(!plansAllowed(fullSpaces: true, backendReady: false, dryRun: false),
           "fullSpaces holds plans until the backend answers")
     check(plansAllowed(fullSpaces: true, backendReady: true, dryRun: false),
