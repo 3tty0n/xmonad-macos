@@ -320,11 +320,15 @@ lives in the app's owner-only support directory. The backend is a separate
 trust domain: it runs after the user has made the SIP/injection decision, and
 this repository neither performs nor verifies that decision.
 
-If the backend is missing or `ping` fails at startup, the helper pauses with a
-status naming the socket. If the read-only Space world fails after a working
-backend session, `fullSpaces` stops instead of silently reverting to virtual
-workspaces. A backend failure during an individual switch/move is logged; a
-move is reverted after its deadline. `fullSpaces` cannot be combined with
+If the backend is missing or `ping` fails at startup, the helper **holds every
+engine plan** (no tiling, placement or focus change) while it retries, then
+pauses with a status naming the socket. This matters because applying a plan
+and then pausing would leave the user on a re-tiled, re-focused window even
+though the mode never started. If the read-only Space world fails after a
+working backend session, `fullSpaces` stops instead of silently reverting to
+virtual workspaces. A backend failure during an individual switch/move is
+logged; a move is reverted after its deadline. `fullSpaces` cannot be combined
+with
 `tilingOnly` or `parkOnlyHides`.
 
 ### Limits

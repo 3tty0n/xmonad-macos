@@ -749,6 +749,12 @@ struct SpacesControlReply: Codable, Equatable {
   var error: String?
   var space: UInt64?
 }
+// A fullSpaces session must not apply an engine plan before the external
+// backend has answered: the failed probe would then pause after tiling and
+// moving focus, which is exactly the "focus leaves on launch" failure.
+func plansAllowed(fullSpaces: Bool, backendReady: Bool, dryRun: Bool) -> Bool {
+  !fullSpaces || backendReady || dryRun
+}
 struct Plan: Decodable {
   var generation: Int, epoch: Int, frames: [Placement], hide: [UInt64]
   var focus: UInt64?, workspace: String, layout: String, checkpoint: JSONValue

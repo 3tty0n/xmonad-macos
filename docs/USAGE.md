@@ -157,7 +157,8 @@ The helper listens to no socket; it **connects** to
 `ping`/`switch`/`create`/`destroy`/`moveWindow` requests. The backend is
 installed and managed by you; this project does not disable SIP, inject into
 Dock.app, call yabai, or ship that backend. If the socket is missing or `ping`
-fails, the session pauses with the path in `bridge.log` and the menu status.
+fails, plans are held (no tiling or focus change) while the helper retries;
+it then pauses with the path in `bridge.log` and the menu status.
 
 With a working backend:
 

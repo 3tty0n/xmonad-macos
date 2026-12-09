@@ -1000,6 +1000,12 @@ import Foundation
     let reply = try! JSONDecoder().decode(
       SpacesControlReply.self, from: Data("{\"ok\":true,\"space\":902}".utf8))
     check(reply.ok && reply.space == 902, "backend reply decodes")
+    check(!plansAllowed(fullSpaces: true, backendReady: false, dryRun: false),
+          "fullSpaces holds plans until the backend answers")
+    check(plansAllowed(fullSpaces: true, backendReady: true, dryRun: false),
+          "fullSpaces applies plans once the backend answers")
+    check(plansAllowed(fullSpaces: true, backendReady: false, dryRun: true),
+          "dry-run still reports plans without a backend")
     let configureJSON = """
       {"type":"configure","protocol":1,"keys":[],"mouseMask":8,
        "mouse":[{"mask":8,"button":1,"action":"move"}],"nativeSpaces":true,

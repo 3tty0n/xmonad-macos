@@ -276,6 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     label: "org.xmonad.XMonadMac.spaces-control", qos: .userInitiated)
   private var fullSpaces = false
   private var spacesControlReady = false
+  private var spacesControlWaitLogged = false
   private var lastSpaceMoveRequests: [UInt64: (space: UInt64, at: Date)] = [:]
   private var lastSpaces: [NativeSpaceDisplay] = []
   private var lastSpaceSwitch: (space: UInt64, at: Date)?
@@ -541,7 +542,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
   }
   private func updateKeyState() {
-    let enabled = !dryRun && running && configured && latestSent >= 0 && !fullScreen
+    let waitingForBackend = fullSpaces && !spacesControlReady
+    let enabled = !dryRun && running && configured && latestSent >= 0
+      && !fullScreen && !waitingForBackend
     keyboard.setEnabled(enabled && tapReady)
     keyboard.setSuppressSystemShortcuts(suppressShortcuts)
     keyboard.setLogKeys(logDiagnostics)
@@ -762,6 +765,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         nativeSpacesActive = false
         lastSpaces = []
         spacesControlReady = false
+        spacesControlWaitLogged = false
       } else if !NativeSpaceReader.shared.available {
         logMessage(
           "nativeSpaces is enabled, but read-only SkyLight Spaces are unavailable: "
@@ -776,10 +780,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           return
         }
         spacesControlReady = false
+        spacesControlWaitLogged = false
+        setStatus("Waiting for the Full Spaces backend")
         let path = SpacesControlClient.shared.socketPath
         spacesControlQueue.async { [weak self] in
           var ready = false
-          for _ in 0..<5 {
+          for _ in 0..<10 {
             if SpacesControlClient.shared.probe() {
               ready = true
               break
@@ -789,8 +795,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           DispatchQueue.main.async {
             guard let self = self, self.running, self.fullSpaces else { return }
             self.spacesControlReady = ready
+            self.spacesControlWaitLogged = false
             if ready {
               logMessage("Full Spaces backend ready at \(path)")
+              self.updateKeyState()
+              self.scheduleScan()
             } else {
               self.pause(
                 reason: "Full Spaces backend unavailable at \(path); "
@@ -815,6 +824,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
       guard configured, !fullScreen, plan.epoch == currentEpoch, plan.generation == latestSent
       else { return }
+      // The engine can already produce a plan while the backend probe is
+      // running. Applying it would tile and move focus, then the failed probe
+      // would pause the session and leave the user somewhere else. Hold every
+      // plan until the backend actually answers.
+      if !plansAllowed(
+        fullSpaces: fullSpaces, backendReady: spacesControlReady, dryRun: dryRun)
+      {
+        if !spacesControlWaitLogged {
+          spacesControlWaitLogged = true
+          logMessage("Full Spaces: holding plans until the backend answers")
+        }
+        return
+      }
       if dryRun {
         if let target = plan.activateSpace {
           logMessage("DRY-RUN ignored native Space switch display=\(target.display) space=\(target.space)")

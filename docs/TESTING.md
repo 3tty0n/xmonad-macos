@@ -43,7 +43,7 @@ hotplug or mixed Retina.
   and quit were confirmed.
 - Latest local checks (2026-12-08): `make check` and `make build` passed
   (with a workspace-local cabal index/store because this session could not
-  write the user's cabal cache); 492 portable Swift checks, 590 static checks,
+  write the user's cabal cache); 495 portable Swift checks, 590 static checks,
   the Haskell core tests (including the new `SpaceTests`) and the NDJSON
   integration.
 - 2026-12-01: overlay/always-in-front policy (system dialogs, accessory
@@ -99,6 +99,11 @@ hotplug or mixed Retina.
   requests/success/revert, create/destroy commands and wire encoding. The
   external backend itself does not exist in this repository, and no desktop
   switch/create/move was attempted: **not** desktop-verified.
+- 2026-12-09 startup report: a `fullSpaces = True` config without a backend
+  applied one plan, then paused after the probe, which moved windows/focus.
+  Fixed by holding plans and keyboard/pointer taps until the backend's `ping`
+  succeeds; the helper now pauses with the socket path and leaves the desktop
+  untouched. `plansAllowed` is unit-tested.
 - Recent regressions covered: transient AX eligibility reads, Settings focus
   takeover, popup-role classification and queued-hover invalidation. The log
   showed a known window briefly leaving with `eligible=false` and returning
