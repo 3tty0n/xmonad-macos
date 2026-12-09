@@ -2,6 +2,8 @@
 
 Written when a version tag is cut; between tags, see the git log.
 
+## 1.3.0 - 2026-12-09
+
 ## 1.2.5 - 2026-12-06
 
 - A mod-drag floats a window the way upstream does, on motion. A mod-click
