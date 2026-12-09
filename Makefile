@@ -6,7 +6,7 @@
 # then the shipped example/xmonad.hs. Override with `make build CONFIG=<path>`.
 CONFIG ?=
 
-.PHONY: help bootstrap build install package run dry-run check icon clean ax-fixture ax-test
+.PHONY: help bootstrap build install package run dry-run check icon clean ax-fixture ax-test version-patch version-minor version-major
 
 help:
 	@echo "make bootstrap   install the toolchain, build, and install"
@@ -17,6 +17,7 @@ help:
 	@echo "make check       Swift, Haskell, integration and packaging tests"
 	@echo "make ax-test     desktop AX fixture checks against the running helper"
 	@echo "make clean       remove build/ and dist-newstyle/"
+	@echo "make version-patch | version-minor | version-major   bump the version (X.Y.Z) and update CHANGELOG"
 	@echo ""
 	@echo "Once installed, use xmonad for everything else:"
 	@echo "  xmonad start [--dry-run]  launch the app"
@@ -29,6 +30,9 @@ bootstrap: ; ./scripts/bootstrap.sh $(CONFIG)
 build: ; ./scripts/build.sh $(CONFIG)
 install: ; ./scripts/install.sh
 package: ; ./scripts/package.sh
+version-patch: ; ./scripts/version.sh patch
+version-minor: ; ./scripts/version.sh minor
+version-major: ; ./scripts/version.sh major
 run: ; "$(HOME)/.local/bin/xmonad" start
 dry-run: ; "$(HOME)/.local/bin/xmonad" start --dry-run
 check: ; ./scripts/test-portable.sh && ./scripts/test.sh
