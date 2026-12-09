@@ -1307,5 +1307,33 @@ import Foundation
           "reset restarts the first delay")
     check(backoff.shouldAttempt(target: target, observed: target, now: at(124)),
           "the restarted schedule is due after its own delay")
+    // A window whose AX writes succeed but whose frame never reaches the
+    // target is fixed-size: after the third refused write for the same pair
+    // policy floats it instead of leaving it overlapping its tile.
+    check(!refusedFrames(backoff),
+          "a converging window is not reported as refusing")
+    var refuser = WriteBackoff()
+    check(!refusedFrames(refuser),
+          "a window with no write history does not refuse yet")
+    for t in [0.0, 2.0, 6.0] {
+      check(refuser.shouldAttempt(target: target, observed: clamped, now: at(t)),
+            "refuser attempt is due at \(t)s")
+      refuser.note(target: target, observed: clamped, at: at(t))
+    }
+    check(refuser.attempts == 3, "three refused writes accumulated")
+    check(refusedFrames(refuser),
+          "three refused writes for one frame report a fixed-size window")
+    refuser.note(target: moved, observed: target, at: at(10))
+    check(!refusedFrames(refuser),
+          "a changed pair restarts the refusal count")
+    var converging = WriteBackoff()
+    for t in [0.0, 2.0, 6.0] {
+      _ = converging.shouldAttempt(target: target, observed: clamped, now: at(t))
+      converging.note(target: target, observed: clamped, at: at(t))
+    }
+    let landed = Rect(x: 0, y: 40, width: 899, height: 1099)
+    converging.note(target: target, observed: landed, at: at(14))
+    check(!refusedFrames(converging),
+          "a window within tolerance of its target is not refusing")
   }
 }

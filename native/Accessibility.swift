@@ -1224,7 +1224,7 @@ final class AXStore {
           frame: r.frame, minimized: mini, ownedHidden: own,
           subrole: r.subrole.isEmpty ? "AXStandardWindow" : r.subrole,
           accessory: r.descriptor.accessory, space: r.nativeSpace,
-          cgWindowID: r.cgWindowID))
+          cgWindowID: r.cgWindowID, resistsResize: refusedFrames(r.backoff)))
     }
     if ambiguous > 0 && Date().timeIntervalSince(lastAmbiguityWarning) > 30 {
       logMessage(

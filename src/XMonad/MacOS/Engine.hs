@@ -99,6 +99,37 @@ rationalRect (Rectangle sx sy sw sh) (Rectangle x y w h) = W.RationalRect
   (toRational (y-sy) / toRational (max 1 sh))
   (toRational w / toRational (max 1 sw)) (toRational h / toRational (max 1 sh))
 
+-- Clamp a float rectangle the helper may have reported slightly off-screen
+-- (or with zero size) into the screen it is placed on.
+clampedRect :: W.RationalRect -> W.RationalRect
+clampedRect (W.RationalRect x y w h) = W.RationalRect
+  (max 0 (min (1-w') x')) (max 0 (min (1-h') y'))
+  (max 0.05 (min 1 w)) (max 0.05 (min 1 h))
+  where w' = toRational w; h' = toRational h
+        x' = toRational x; y' = toRational y
+
+-- A window whose AX writes succeed but whose frame never reaches the target
+-- is fixed-size (Tailscale's status window and other SwiftUI apps). Tiled it
+-- overlaps its neighbors at its own size, so the tiling looks broken: xmonad's
+-- answer for windows with fixed size hints is the floating layer. Float it at
+-- the frame it keeps; the rest of the workspace tiles cleanly, and M-t
+-- re-tiles by hand (it floats again until the app allows a resize).
+floatResizeRefusers :: X ()
+floatResizeRefusers = do
+  infos <- gets windowInfo
+  ws <- gets windowset
+  pending <- gets (M.keysSet . unconfirmed)
+  forM_ (M.toList infos) $ \(w, wi) ->
+    when (windowResists wi && W.member w ws && not (M.member w (W.floating ws))
+          && S.notMember w pending) $
+      whenJust (screenFor wi ws) $ \sc -> do
+        let area = screenRect (W.screenDetail sc)
+        trace $ "Window " ++ show w
+             ++ " refuses every planned frame; floating it at its own size"
+             ++ " (M-t re-tiles it)"
+        modify $ \st -> st {windowset = W.float w (clampedRect
+          (rationalRect area (frame wi))) (windowset st)}
+
 -- Fold one observation of the world into policy state. Each step is a
 -- separate function below, in the order they must run: adopt the snapshot,
 -- restore a checkpoint, follow the user's own moves, admit new windows,
@@ -169,6 +200,7 @@ reconcile snap = do
         Just (_, target) | target /= w -> s {pendingFocus=Nothing}
         _ -> s
   followObservedFocus snap observed
+  floatResizeRefusers
   modify $ \s -> s {nativeFocus=snapFocused snap}
   unless restarted $ do
     now' <- gets windowset

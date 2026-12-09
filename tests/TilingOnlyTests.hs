@@ -31,7 +31,7 @@ plainCfg = def {layoutHook = Layout (Tall 1 0 0.5 :: Tall Window)}
 
 wiAt :: Int -> Rectangle -> Window -> WindowInfo
 wiAt d r w = WindowInfo w 123 "Terminal" "com.apple.Terminal" (show w) d
-  r False False "AXStandardWindow" False Nothing Nothing
+  r False False "AXStandardWindow" False Nothing Nothing False
 
 snap :: Int -> Int -> [WindowInfo] -> Snapshot
 snap g ep ws = Snapshot g ep [DisplayInfo 10 screen] ws Nothing Nothing
@@ -141,3 +141,22 @@ runTilingOnlyTests = do
   p6 <- planOf conf two
   check "both displays' windows are tiled and nothing is hidden"
     (length (planFrames p6) == 2 && planHide p6 == [])
+
+  -- A fixed-size window succeeds its AX writes but never reaches the target
+  -- frame. Tiled, it overlaps its neighbors at its own size, so the workspace
+  -- looks untiled: policy floats it at the frame it keeps instead.
+  let refuser = (wiAt 10 (Rectangle 200 0 600 800) 9) {windowResists = True}
+  (_, stF) <- runX conf st0 (reconcile (snap 3 1 [w1, refuser]))
+  check "a resize-refusing window is floated at its observed frame"
+    (M.member 9 (W.floating (windowset stF))
+      && W.findTag 1 (windowset stF) == Just "1"
+      && not (M.member 1 (W.floating (windowset stF))))
+  pF <- planOf conf stF
+  check "the float keeps its own frame while the rest tiles cleanly"
+    (map (\(Placement w _) -> w) (planFrames pF) == [1, 9]
+      && case [r | Placement w r <- planFrames pF, w == 9] of
+           [Rectangle 200 0 600 800] -> True
+           _ -> False)
+  (_, stG) <- runX conf stF (reconcile (snap 4 1 [w1, refuser]))
+  check "a floated refuser stays floated and is not re-floated twice"
+    (M.member 9 (W.floating (windowset stG)))

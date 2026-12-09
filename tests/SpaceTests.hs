@@ -41,7 +41,7 @@ wi w sid = wiAt 10 (Rectangle 0 0 600 800) w sid
 
 wiAt :: Int -> Rectangle -> Window -> Maybe SpaceId -> WindowInfo
 wiAt d r w sid = WindowInfo w 123 "Terminal" "com.apple.Terminal" (show w) d
-  r False False "AXStandardWindow" False sid Nothing
+  r False False "AXStandardWindow" False sid Nothing False
 
 snap :: Int -> Integer -> [WindowInfo] -> Snapshot
 snap g current ws = Snapshot g 1 [DisplayInfo 10 screen] ws (Just 1) Nothing

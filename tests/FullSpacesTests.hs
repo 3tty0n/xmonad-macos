@@ -33,7 +33,7 @@ plainCfg = def {layoutHook = Layout (Tall 1 0 0.5 :: Tall Window)}
 
 wi :: Window -> Maybe SpaceId -> WindowInfo
 wi w sid = WindowInfo w 123 "Terminal" "com.apple.Terminal" (show w) 10
-  (Rectangle 0 0 600 800) False False "AXStandardWindow" False sid Nothing
+  (Rectangle 0 0 600 800) False False "AXStandardWindow" False sid Nothing False
 
 spaces :: [DisplaySpaces]
 spaces = [DisplaySpaces 10 900

@@ -106,6 +106,9 @@ struct WindowInfo: Codable, Equatable {
   // input, the CGWindowID is diagnostic identity for exact matching.
   var space: UInt64? = nil
   var cgWindowID: UInt32? = nil
+  // AX writes succeed but the frame never reaches the target: a fixed-size
+  // window. Policy floats it instead of leaving it overlapping its tile.
+  var resistsResize: Bool = false
 }
 // Dialogs and floating panels the helper will manage as windows. Sheets and
 // unknown subroles stay unmanaged: a sheet is tied to its parent.
@@ -224,6 +227,15 @@ struct WriteBackoff {
     attempts = 0
     nextAttemptAt = Date.distantPast
   }
+}
+// A window whose writes succeed but whose frame never reaches the target is
+// fixed-size (Tailscale's status window and other SwiftUI apps): the tiler
+// cannot place it honestly, and leaving it tiled leaves it overlapping its
+// neighbors at its own size. After this many refused writes for the same
+// planned frame the engine floats it at the frame it keeps.
+func refusedFrames(_ backoff: WriteBackoff, tolerance: Int = 4) -> Bool {
+  guard let t = backoff.target, let o = backoff.observed else { return false }
+  return backoff.attempts >= 3 && !t.near(o, tolerance: tolerance)
 }
 struct VisibilityDecision {
   var retained: Bool

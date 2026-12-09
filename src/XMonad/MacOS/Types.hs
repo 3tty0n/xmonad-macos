@@ -82,6 +82,10 @@ data WindowInfo = WindowInfo
   , windowSpace :: Maybe SpaceId
   -- Diagnostic identity from _AXUIElementGetWindow; never policy.
   , windowCGID :: Maybe Int
+  -- The helper's AX writes succeed but the window keeps its own frame:
+  -- a fixed-size window (Tailscale's status window and other SwiftUI apps).
+  -- Policy floats it instead of leaving it overlapping its tile neighbors.
+  , windowResists :: !Bool
   } deriving (Show, Eq, Generic)
 instance ToJSON WindowInfo where
   toJSON w = object
@@ -89,7 +93,8 @@ instance ToJSON WindowInfo where
     , "titleText" .= titleText w, "onDisplay" .= onDisplay w, "frame" .= frame w
     , "minimized" .= minimized w, "ownedHidden" .= ownedHidden w
     , "subrole" .= subroleText w, "accessory" .= accessoryApp w
-    , "space" .= windowSpace w, "cgWindowID" .= windowCGID w ]
+    , "space" .= windowSpace w, "cgWindowID" .= windowCGID w
+    , "resistsResize" .= windowResists w ]
 instance FromJSON WindowInfo where
   parseJSON = withObject "WindowInfo" $ \o -> WindowInfo
     <$> o .: "wid" <*> o .: "pid" <*> o .: "app" <*> o .: "bundle"
@@ -99,6 +104,7 @@ instance FromJSON WindowInfo where
     <*> o .:? "accessory" .!= False
     <*> o .:? "space"
     <*> o .:? "cgWindowID"
+    <*> o .:? "resistsResize" .!= False
 
 -- AX subroles the helper manages as floating popups; mirrors the helper's
 -- isManagedPopupSubrole. Sheets and unknown subroles stay unmanaged.

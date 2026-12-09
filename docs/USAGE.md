@@ -59,6 +59,14 @@ managed while the app owns it: it floats, and a newly shown one is brought
 forward because such an app has no Dock icon or ordinary activation path. This
 covers Box Drive's integration panel, which is a fixed-size standard window.
 
+A standard window whose AX writes succeed but whose frame never reaches the
+tile is fixed-size (Tailscale's status window and other SwiftUI apps). Tiled
+it sits at its own size, overlapping its neighbors, so the workspace looks
+untiled. After three refused writes for the same tile the policy floats it at
+the frame it keeps: the rest of the workspace tiles cleanly and the window is
+draggable like any float. `M-f` / `M-t` re-tile it by hand; it floats again
+until the app accepts a resize.
+
 Dialogs and accessory panels are **overlays**: they stay in front of the
 tiling. An overlay another application covers is lifted by activating its
 owner — macOS cannot reorder windows across applications by raising alone —
