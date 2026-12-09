@@ -237,6 +237,15 @@ func refusedFrames(_ backoff: WriteBackoff, tolerance: Int = 4) -> Bool {
   guard let t = backoff.target, let o = backoff.observed else { return false }
   return backoff.attempts >= 3 && !t.near(o, tolerance: tolerance)
 }
+// Space membership outlives an ordered-out window: Tailscale's Cmd-W keeps
+// its status window alive off screen, still a member of the active Space. A
+// window on the active Space that AX no longer lists, or that the window
+// server does not draw, is therefore gone rather than visible. `drawn` is nil
+// when the on-screen list cannot say (no CG identity, or an app that withholds
+// its CG metadata).
+func orderedOutOnActiveSpace(onActiveSpace: Bool?, axListed: Bool, drawn: Bool?) -> Bool {
+  onActiveSpace == true && (!axListed || drawn == false)
+}
 struct VisibilityDecision {
   var retained: Bool
   var actionable: Bool

@@ -1335,5 +1335,28 @@ import Foundation
     converging.note(target: target, observed: landed, at: at(14))
     check(!refusedFrames(converging),
           "a window within tolerance of its target is not refusing")
+
+    // Tailscale's Cmd-W orders its window out but keeps it alive, still a
+    // member of the active Space. Membership alone must not keep it tiled.
+    check(orderedOutOnActiveSpace(onActiveSpace: true, axListed: false, drawn: nil),
+          "an active-Space window AX stopped listing is ordered out")
+    check(orderedOutOnActiveSpace(onActiveSpace: true, axListed: true, drawn: false),
+          "an active-Space window the window server does not draw is ordered out")
+    check(!orderedOutOnActiveSpace(onActiveSpace: true, axListed: true, drawn: true),
+          "a drawn active-Space window is visible")
+    check(!orderedOutOnActiveSpace(onActiveSpace: true, axListed: true, drawn: nil),
+          "an app withholding CG metadata is trusted while AX lists it")
+    check(!orderedOutOnActiveSpace(onActiveSpace: false, axListed: false, drawn: false),
+          "a window on another Space is retained, not ordered out")
+    let gone = windowVisibilityDecision(known: true, owned: false, orphaned: false,
+      minimized: false, hidden: false, onScreen: false, readsReady: true,
+      hiddenGrace: VisibilityGrace(), screenGrace: {
+        var g = VisibilityGrace()
+        g.observe(false, at: 0)
+        g.observe(false, at: 2)
+        return g
+      }(), now: 2, onActiveSpace: nil)
+    check(!gone.retained && !gone.actionable,
+          "an ordered-out window leaves the snapshot after the screen grace")
   }
 }

@@ -1011,6 +1011,7 @@ final class AXStore {
     let cgQuery = cgVisibleFrames()
     let cg = cgQuery ?? []
     let cgExact = nativeCapable ? cgOnScreenWindows() : nil
+    let cgExactIDs = cgExact.map { Set($0.map(\.0)) }
     // _AXUIElementGetWindow is the exact mapping; when it refuses an unusual
     // element, a unique public PID + frame match still identifies the window
     // so its Space is known. Ambiguity is never guessed at.
@@ -1167,8 +1168,19 @@ final class AXStore {
       // the on-screen CG list does not mention it.
       let nativeKnown = nativeCapable && spaceDataOK && nativeMembershipOK
         && r.nativeSpace != nil
-      let onActiveNativeSpace: Bool? = nativeKnown
+      let memberOfActiveSpace: Bool? = nativeKnown
         ? activeSpaces.contains(r.nativeSpace!) : nil
+      let drawn: Bool? = r.cgWindowID.flatMap { id in
+        guard let ids = cgExactIDs,
+          !bundleOmitsOnScreenCGWindows(r.descriptor.bundle)
+        else { return nil }
+        return ids.contains(id)
+      }
+      // An ordered-out window falls through to the CG evidence below: a
+      // known one leaves after the screen grace, like any departed window.
+      let orderedOut = orderedOutOnActiveSpace(
+        onActiveSpace: memberOfActiveSpace, axListed: !absentFromSpace, drawn: drawn)
+      let onActiveNativeSpace: Bool? = orderedOut ? nil : memberOfActiveSpace
       let nativeReadIncomplete = nativeCapable && r.nativeSpace != nil
         && (!spaceDataOK || !nativeMembershipOK)
       let isAmbiguous = nativeKnown ? false : rawAmbiguous && !focusResolves
@@ -1177,6 +1189,8 @@ final class AXStore {
       let onScreen: Bool?
       if let onActiveNativeSpace = onActiveNativeSpace {
         onScreen = onActiveNativeSpace
+      } else if orderedOut {
+        onScreen = false
       } else if absentFromSpace {
         onScreen = cgQuery == nil ? nil : false
       } else if focusResolves {
