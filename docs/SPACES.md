@@ -171,13 +171,17 @@ The mode is deliberately small in surface area and conservative in failure:
   keeps working.
 - **Forward the switch.** A plan whose visible workspace is bound to another
   Space carries `activateSpace`. The helper resolves the Space's Mission
-  Control index and posts Control-`1`…`9` once the physical Option/Shift/
-  Command from the binding is released, using a private event source and a
-  real Control chord; a newer target replaces an older pending one. It logs a
-  clear failure if the Space does not change (usually: Mission Control
-  shortcuts are disabled). A pending request suppresses the follow for up to
-  three seconds so the one-second scan does not undo the user's request
-  before the animation completes.
+  Control index and posts Control-`1`…`9` at once with a private event source
+  and explicit flags, so holding Option while tapping 1/2/3 neither delays nor
+  contaminates the chord (measured: the switch lands ~0.25s after the stroke
+  even with the system believing Option is held). A newer target replaces an
+  older pending one, a failed chord is retried once after the physical
+  modifiers clear, and the helper logs a clear failure if the Space still does
+  not change (usually: Mission Control shortcuts are disabled). A pending
+  request suppresses the follow for up to three seconds so the one-second scan
+  does not undo the user's request before the animation completes. Keys
+  pressed while the destination Space settles are held, not dropped, and are
+  replayed to the engine right after the fresh snapshot.
 - **Uncertainty is not permission.** A failed Space read keeps the previous
   world; windows with a previously known Space are retained but not mutated
   until a read succeeds. The helper reports the mode unavailable only when the

@@ -749,9 +749,11 @@ struct SpacesControlReply: Codable, Equatable {
   var error: String?
   var space: UInt64?
 }
-// Synthetic Control-1..9 for Mission Control must not be sent while the user
-// still holds Option/Shift/Command from the XMonadMac binding; the system
-// would see Control-Option-1 rather than the Space shortcut.
+// Whether the user physically holds Shift/Control/Option/Command. A synthetic
+// Space chord no longer waits for this — it is posted with explicit flags from
+// a private source — but a chord that failed to take effect is retried once
+// after these clear, because a contaminated modifier state is the likeliest
+// cause of the failure.
 func modifiersAreClear(_ mask: Int) -> Bool {
   mask & (1 | 4 | 8 | 64) == 0
 }

@@ -279,8 +279,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var spacesControlWaitLogged = false
   private var lastSpaceMoveRequests: [UInt64: (space: UInt64, at: Date)] = [:]
   private var lastSpaces: [NativeSpaceDisplay] = []
-  private var lastSpaceSwitch: (space: UInt64, at: Date)?
-  private var spaceSwitchWaitToken = UUID()
+  // A synthetic Control-1..9 that is in flight or being verified. A request
+  // for the same target is ignored while one is pending; a different target
+  // supersedes it, so rapid Option-1/Option-2 taps follow the latest intent.
+  private struct PendingSwitch {
+    var target: SpaceSwitch
+    var token: UUID
+    var requestedAt: Date
+    var postedAt: Date?
+  }
+  private var pendingSwitch: PendingSwitch?
+  // Key presses during a native Space change: the world is invalid until the
+  // next scan, and acting on the stale one would fight the switch. They are
+  // held here and replayed to the engine right after the fresh snapshot, so
+  // rapid M-1/M-2 taps are honored instead of dropped.
+  private var bufferingKeys = false
+  private var keyBuffer: [(mask: Int, sym: Int, grabbed: Bool, at: Date)] = []
+  private var keyBufferTimeout: DispatchWorkItem?
+  private var spaceChangedAt: Date?
+  // Only the scan after the settle window replays buffered keys: a scan that
+  // an AX notification triggered mid-animation sees a moving world.
+  private var flushOnNextWorld = false
   private var pruneLogs =
     UserDefaults.standard.object(forKey: pruneLogsDefaultsKey) as? Bool ?? true
   private var axBusySince: Date?
@@ -312,11 +331,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.pause(reason: "Emergency pause; restoring owned windows")
         return
       }
-      if self.running && self.configured && !self.fullScreen {
-        var obj: [String: Any] = ["type": "key", "mask": key.0.mask, "sym": key.0.sym]
-        if key.1 { obj["grabbed"] = true }
-        self.sendObject(obj)
+      guard self.running, self.configured, !self.fullScreen else { return }
+      if self.bufferingKeys {
+        self.keyBuffer.append((key.0.mask, key.0.sym, key.1, Date()))
+        if self.keyBuffer.count > 32 {
+          self.keyBuffer.removeFirst(self.keyBuffer.count - 32)
+        }
+        return
       }
+      self.sendKey(mask: key.0.mask, sym: key.0.sym, grabbed: key.1)
     }
     keyboard.onReady = { [weak self] in
       self?.tapReady = true
@@ -550,6 +573,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     keyboard.setSuppressSystemShortcuts(suppressShortcuts)
     keyboard.setLogKeys(logDiagnostics)
     pointer.setEnabled(enabled && pointerReady)
+  }
+  private func sendKey(mask: Int, sym: Int, grabbed: Bool) {
+    var obj: [String: Any] = ["type": "key", "mask": mask, "sym": sym]
+    if grabbed { obj["grabbed"] = true }
+    sendObject(obj)
+  }
+  // Capture bound keys while the world is invalid without dropping them. The
+  // emergency pause key never waits: the tap reports it directly. A second
+  // Space change before the first flush keeps accumulating, so a rapid
+  // M-1/M-2/M-3 burst replays in order after the final snapshot.
+  private func startKeyBuffering() {
+    guard !bufferingKeys else { return }
+    bufferingKeys = true
+    let timeout = DispatchWorkItem { [weak self] in self?.flushKeyBuffer(reason: "timeout") }
+    keyBufferTimeout = timeout
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: timeout)
+  }
+  private func flushKeyBuffer(reason: String) {
+    keyBufferTimeout?.cancel()
+    keyBufferTimeout = nil
+    bufferingKeys = false
+    guard !keyBuffer.isEmpty else { return }
+    let cutoff = Date().addingTimeInterval(-2)
+    let live = keyBuffer.filter { $0.at >= cutoff }
+    keyBuffer = []
+    guard running, configured, !live.isEmpty else { return }
+    for key in live { sendKey(mask: key.mask, sym: key.sym, grabbed: key.grabbed) }
+    logMessage(
+      "Replayed \(live.count) key(s) buffered during the Space change (\(reason))")
   }
   // False when the helper stays paused; every reason is logged so a helper
   // that relaunches into a paused state can be diagnosed from bridge.log.
@@ -1160,7 +1212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       if !pointerUpdateInFlight { finishPointerDrag(point) }
     }
   }
-  private func scheduleScan() {
+  private func scheduleScan(debounce: TimeInterval = 0.08) {
     guard running, configured, !quitting else { return }
     if scanInFlight {
       scanAgain = true
@@ -1172,7 +1224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       self?.performScan()
     }
     scanWork = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+    DispatchQueue.main.asyncAfter(deadline: .now() + debounce, execute: work)
   }
   private func performScan() {
     guard running, configured, !scanInFlight else { return }
@@ -1245,6 +1297,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           self.lastSnapshot = snapshot
           self.send(snapshot)
           self.updateKeyState()
+          if self.flushOnNextWorld {
+            self.flushOnNextWorld = false
+            if self.logDiagnostics, let changed = self.spaceChangedAt {
+              logMessage(
+                "Space world +"
+                  + String(Int(Date().timeIntervalSince(changed) * 1000)) + "ms")
+            }
+            self.spaceChangedAt = nil
+            self.flushKeyBuffer(reason: "world ready")
+          }
           if self.dumpNext {
             self.dumpNext = false
             self.writeSnapshot(snapshot)
@@ -1276,6 +1338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       logMessage("Ignoring a native Space change before the world settles")
       return
     }
+    spaceChangedAt = Date()
     currentEpoch += 1
     checkpoint = nil
     latestSent = -1
@@ -1285,7 +1348,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     scanWork = nil
     spaceSettleWork?.cancel()
     let ep = currentEpoch
-    keyboard.setEnabled(false)
+    // Keys stay captured during the settle window but are held, not dropped:
+    // a rapid M-1/M-2 tap lands right after the fresh snapshot replays them.
+    startKeyBuffering()
     pointer.setEnabled(false)
     // Keep WM-owned hides intact across native Space switches: the engine's
     // carryWorlds preserves workspace membership across epochs, whereas
@@ -1298,7 +1363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let settle = DispatchWorkItem { [weak self] in
           guard let self = self, self.running, self.currentEpoch == ep else { return }
           self.spaceSettleWork = nil
-          self.scheduleScan()
+          self.scheduleScan(debounce: 0.03)
         }
         self.spaceSettleWork = settle
         // With exact Space IDs, wait only until the WindowServer reports the
@@ -1309,26 +1374,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           self.waitForNativeSpaceChange(
             epoch: ep, previous: self.lastSpaces, attempt: 0)
         } else {
+          self.flushOnNextWorld = true
           DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: settle)
         }
       }
     }
   }
   // Poll the WindowServer for the destination Space instead of sleeping for
-  // the animation's duration. Bounded to ~0.34s, then scan anyway.
+  // the animation's duration. Bounded to ~0.3s, then scan anyway.
   private func waitForNativeSpaceChange(
     epoch: Int, previous: [NativeSpaceDisplay], attempt: Int
   ) {
     guard running, currentEpoch == epoch else { return }
-    let delay: TimeInterval = attempt == 0 ? 0.04 : 0.03
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
       guard let self = self, self.running, self.currentEpoch == epoch else { return }
       let now = NativeSpaceReader.shared.displaySpaces() ?? []
       let changed = now.isEmpty
         || activeNativeSpaceIDs(now) != activeNativeSpaceIDs(previous)
-      if changed || attempt >= 10 {
+      if changed || attempt >= 14 {
         self.spaceSettleWork = nil
-        self.scheduleScan()
+        self.flushOnNextWorld = true
+        self.scheduleScan(debounce: 0.03)
       } else {
         self.waitForNativeSpaceChange(
           epoch: epoch, previous: previous, attempt: attempt + 1)
@@ -1336,21 +1402,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
   }
   // Read-only CGS cannot select a Space, so forward the request as the
-  // user's own Mission Control shortcut. Option is often still held when the
-  // plan arrives, so the key is posted shortly after the modifier stroke
-  // ends. One request per target per 0.9s, and a failed switch is logged.
+  // user's own Mission Control shortcut. The chord is posted at once from a
+  // private event source with explicit flags, so holding Option while
+  // tapping 1/2/3 does not delay or contaminate it. A failed chord is
+  // retried once after the physical modifiers clear.
   private func requestSpaceSwitch(_ target: SpaceSwitch) {
     guard !dryRun, nativeSpacesActive else { return }
-    let now = Date()
-    if let last = lastSpaceSwitch, last.space == target.space,
-      now.timeIntervalSince(last.at) < 0.9
-    { return }
     if fullSpaces {
       guard spacesControlReady else {
         logMessage("Full Spaces backend is not ready; switch request dropped")
         return
       }
-      lastSpaceSwitch = (target.space, now)
       logMessage("Full Spaces switch: display \(target.display) Space \(target.space)")
       spacesControlQueue.async {
         let reply = SpacesControlClient.shared.send(
@@ -1364,6 +1426,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
       return
     }
+    if let pending = pendingSwitch {
+      if pending.target.space == target.space { return }
+      // The latest binding wins; the older chord's verification is moot.
+      pendingSwitch = nil
+    }
     let displays = lastSpaces.isEmpty
       ? (NativeSpaceReader.shared.displaySpaces() ?? []) : lastSpaces
     guard let display = displays.first(where: { $0.display == target.display }) else {
@@ -1374,49 +1441,117 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       logMessage("Native Space switch: no Mission Control shortcut for Space \(target.space)")
       return
     }
-    if display.current == target.space { return }
-    lastSpaceSwitch = (target.space, now)
-    let token = UUID()
-    spaceSwitchWaitToken = token
-    logMessage(
-      "Native Space switch: display \(target.display) Space \(target.space) via Control-\(index)")
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-      self?.postNativeSwitchWhenClear(target, index: index, token: token, attempt: 0)
-    }
-  }
-  // Wait for the Option/Shift/Command used for the binding to be released.
-  // Posting immediately produces Control-Option-1 while the user still holds
-  // Option, which Mission Control does not match.
-  private func postNativeSwitchWhenClear(
-    _ target: SpaceSwitch, index: Int, token: UUID, attempt: Int
-  ) {
-    guard running, !dryRun, spaceSwitchWaitToken == token,
-      lastSpaceSwitch?.space == target.space
-    else { return }
-    if modifiersAreClear(keyboard.currentModifiers()) || attempt >= 60 {
-      if NativeSpaceReader.shared.currentSpace(display: target.display) == target.space { return }
-      postControlNumber(index)
-      verifyNativeSpaceSwitch(target)
+    if NativeSpaceReader.shared.currentSpace(display: target.display) == target.space {
       return
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-      self?.postNativeSwitchWhenClear(
-        target, index: index, token: token, attempt: attempt + 1)
-    }
+    let token = UUID()
+    pendingSwitch = PendingSwitch(
+      target: target, token: token, requestedAt: Date(), postedAt: nil)
+    logMessage(
+      "Native Space switch: display \(target.display) Space \(target.space) via Control-\(index)")
+    postSwitchChord(target, index: index, token: token, attempt: 0)
   }
-  private func verifyNativeSpaceSwitch(_ target: SpaceSwitch) {
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-      guard let self = self, self.running,
-        self.lastSpaceSwitch?.space == target.space
-      else { return }
-      if let current = NativeSpaceReader.shared.currentSpace(display: target.display),
-        current != target.space
-      {
+  // The chord is a real Control key transition plus the digit, posted from a
+  // private source with explicit flags: the WindowServer keeps the posted
+  // event's flags even while physical modifiers are held.
+  private func postSwitchChord(
+    _ target: SpaceSwitch, index: Int, token: UUID, attempt: Int
+  ) {
+    guard running, !dryRun, pendingSwitch?.token == token else { return }
+    if NativeSpaceReader.shared.currentSpace(display: target.display) == target.space {
+      finishSwitch(target, token: token, reached: true, attempt: attempt)
+      return
+    }
+    postControlNumber(index)
+    let postedAt = Date()
+    if var pending = pendingSwitch, pending.token == token {
+      pending.postedAt = postedAt
+      pendingSwitch = pending
+      if logDiagnostics, attempt > 0 {
         logMessage(
-          "Native Space switch did not happen; enable Mission Control shortcuts "
-            + "or switch Spaces natively")
+          "Native Space switch retried +"
+            + String(Int(postedAt.timeIntervalSince(pending.requestedAt) * 1000))
+            + "ms after the request")
       }
     }
+    verifySwitch(target, token: token, attempt: attempt)
+  }
+  // Poll the WindowServer instead of sleeping: a successful switch usually
+  // lands within ~0.2s, so the confirmation (and any retry) never waits the
+  // full budget.
+  private func verifySwitch(
+    _ target: SpaceSwitch, token: UUID, attempt: Int
+  ) {
+    let deadline = Date().addingTimeInterval(0.6)
+    func poll() {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+        guard let self = self, self.running, self.pendingSwitch?.token == token else { return }
+        if NativeSpaceReader.shared.currentSpace(display: target.display) == target.space {
+          self.finishSwitch(target, token: token, reached: true, attempt: attempt)
+          return
+        }
+        if Date() < deadline {
+          poll()
+          return
+        }
+        self.retrySwitchOnClear(target, token: token, attempt: attempt)
+      }
+    }
+    poll()
+  }
+  // One bounded fallback: if the chord did not take effect and the user was
+  // still holding the binding modifier, post again once the modifiers clear.
+  private func retrySwitchOnClear(
+    _ target: SpaceSwitch, token: UUID, attempt: Int
+  ) {
+    guard running, !dryRun, pendingSwitch?.token == token, attempt == 0 else {
+      finishSwitch(target, token: token, reached: false, attempt: attempt)
+      return
+    }
+    let deadline = Date().addingTimeInterval(1.2)
+    func wait() {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+        guard let self = self, self.running, self.pendingSwitch?.token == token else { return }
+        if NativeSpaceReader.shared.currentSpace(display: target.display) == target.space {
+          self.finishSwitch(target, token: token, reached: true, attempt: attempt)
+          return
+        }
+        if modifiersAreClear(self.keyboard.currentModifiers()) {
+          guard let display = self.lastSpaces.first(where: { $0.display == target.display }),
+            let index = nativeSpaceSwitchIndex(target: target.space, display: display)
+          else {
+            self.finishSwitch(target, token: token, reached: false, attempt: attempt)
+            return
+          }
+          self.postSwitchChord(target, index: index, token: token, attempt: attempt + 1)
+          return
+        }
+        if Date() < deadline {
+          wait()
+          return
+        }
+        self.finishSwitch(target, token: token, reached: false, attempt: attempt)
+      }
+    }
+    wait()
+  }
+  private func finishSwitch(_ target: SpaceSwitch, token: UUID, reached: Bool, attempt: Int) {
+    guard let pending = pendingSwitch, pending.token == token else { return }
+    pendingSwitch = nil
+    if reached {
+      if logDiagnostics, let posted = pending.postedAt {
+        logMessage(
+          "Native Space switch confirmed: posted +"
+            + String(Int(posted.timeIntervalSince(pending.requestedAt) * 1000))
+            + "ms change +"
+            + String(Int(Date().timeIntervalSince(posted) * 1000)) + "ms"
+            + (attempt > 0 ? " retry \(attempt)" : ""))
+      }
+      return
+    }
+    logMessage(
+      "Native Space switch did not happen; enable Mission Control shortcuts "
+        + "or switch Spaces natively")
   }
   // Option C cross-Space moves. The engine excludes these windows from the
   // normal plan, so this is the only write path for them.

@@ -115,12 +115,23 @@ hotplug or mixed Retina.
   on workspace 1.
 - 2026-12-09 key-forwarding report: `M-2` then `M-1` was unstable because the
   synthetic Control-`1`…`9` was posted while Option was still held, producing
-  Control-Option-`n`, and it relied only on event flags. The helper now tracks
-  physical modifiers through `.flagsChanged`, waits for them to clear (bounded
-  to 1.2s), coalesces pending targets, and posts a real Control chord from a
-  private event source. A controlled probe switched Space 3 -> 1540 -> 3 and
-  observed the WindowServer Space each time. The installed helper has not yet
-  been re-tested with the physical `M-2` -> `M-1` sequence by the user.
+  Control-Option-`n`, and it relied only on event flags. The helper now posts a
+  real Control chord from a private event source with explicit flags, so the
+  held modifier cannot contaminate it, and confirms by polling the WindowServer.
+- 2026-12-09 switch-latency report: while Option was held between number taps,
+  the previous "wait for the modifier to clear" design deferred the chord —
+  every ~1s engine re-request reset the bounded wait, so `bridge.log` shows a
+  chord posted up to 4s after the stroke, plus a keyboard dead zone until the
+  post-switch scan. The chord is now posted at once (probe-measured ~1ms from
+  the plan), the switch is verified by polling (usually ~0.28s), and keys
+  pressed during the settle are replayed after the fresh snapshot (~0.13s
+  after the change). A temporary `--spaces-probe` diagnostic simulated a held
+  Option through the HID state and pressed Option-2/Option-1 through the real
+  pipeline: the running helper's chord switched Space 3 -> 1540 -> 3 in
+  247ms/245ms with no fallback chord, proving the immediate chord is clean
+  while a modifier is held. The diagnostic was removed after the measurement;
+  the physical `M-2` -> `M-1` retest with the installed build is still
+  outstanding.
 - Recent regressions covered: transient AX eligibility reads, Settings focus
   takeover, popup-role classification and queued-hover invalidation. The log
   showed a known window briefly leaving with `eligible=false` and returning

@@ -95,12 +95,13 @@ Space has no restore animation. Per-Space layout, stack and focus are the
 workspace state you already use; the checkpoint carries the bindings.
 
 `M-1`…`M-9` on the visible display asks the helper to forward the system's
-Mission Control shortcut (Control-`1`…`9` by default). The helper waits for
-the physical Option/Shift/Command to be released, then posts a real Control
-chord; a later target replaces an earlier pending one. That path needs those
-shortcuts enabled and covers the first nine ordinary Spaces. If the switch
-does not happen, `bridge.log` says so and the view returns to the active Space
-after about three seconds.
+Mission Control shortcut (Control-`1`…`9` by default). The helper posts a real
+Control chord from a private event source immediately — holding Option while
+tapping 1/2/3 is fine — and a later target replaces an earlier pending one, so
+rapid taps follow your last press. That path needs those shortcuts enabled and
+covers the first nine ordinary Spaces. If the switch does not happen, it is
+retried once after the modifier is released and `bridge.log` says so; the view
+returns to the active Space after about three seconds.
 
 Read-only mode cannot move a window between native Spaces, so `M-S-n`,
 `doShift` and similar moves are undone on the next snapshot (with a log
