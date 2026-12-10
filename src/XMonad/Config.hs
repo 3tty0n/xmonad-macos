@@ -88,7 +88,9 @@ defaultKeys c = M.fromList (windowKeys ++ layoutKeys ++ sessionKeys
       , (action,extra) <- [(W.greedyView,0),(W.shift,shiftMask)]
       ]
 
-    -- The same, for the workspace showing on another screen.
+    -- The same, for the workspace showing on another screen. Screen 0 is
+    -- the main display; screens after it follow the physical arrangement,
+    -- left to right then top to bottom.
     screenKeys =
       [ ((m .|. extra,key),screenWorkspace sc >>= flip whenJust (windows . action))
       | (sc,key) <- zip [0..] [xK_w,xK_e,xK_r]

@@ -170,7 +170,7 @@ reconcile snap = do
         | not native = M.empty
         | otherwise = case snapSpaces snap of
             Just ds | completeWorld ->
-              bindSpaces (workspaces c) shownTags (spaceBindings previous) ds
+              bindSpaces (workspaces c) shownTags ds
             _ -> spaceBindings previous
   when ((nativeSpaces c || fullSpaces c) && not (snapNativeSpaces snap)
         && generation previous < 0) $
@@ -314,10 +314,11 @@ carryWorlds previous fresh = fresh {windowset = kept}
                                              (W.floating prior)}
 
 -- A checkpoint from the previous engine, replayed once at startup.
--- Ordinal Space -> workspace binding scheme. Older checkpoints kept whatever
--- tag a display was showing, which could make M-1 select the second Space.
+-- Ordinal Space -> workspace binding scheme. Older checkpoints kept the
+-- numbering of an earlier display arrangement, which could put workspace 1
+-- on a secondary display.
 spaceBindingSchemeVersion :: Int
-spaceBindingSchemeVersion = 3
+spaceBindingSchemeVersion = 4
 
 restoreSaved :: Snapshot -> XConfig Layout -> M.Map Window WindowInfo -> X ()
 restoreSaved snap c observed = whenJust (snapRestore snap) $ \saved -> do
@@ -337,7 +338,7 @@ restoreSaved snap c observed = whenJust (snapRestore snap) $ \saved -> do
            M.fromList [(k,Left v) | (k,v) <- fromMaybe [] (savedExtensions sv)]}
       when (nativeSpacesOn s
             && savedSpaceBindingScheme sv /= Just spaceBindingSchemeVersion) $
-        trace "Space bindings migrated to Mission Control order (workspace 1 is the first Space)"
+        trace "Space bindings migrated to display and Mission Control order (workspace 1 is the main display's first Space)"
     (Left problem,_) -> trace $ "Checkpoint ignored: " ++ problem
     (_,Left problem) -> trace $ "Checkpoint ignored: " ++ problem
 

@@ -367,8 +367,32 @@ import Foundation
         ]) == nil,
       "ambiguous multiple active candidates stay conservative")
   }
+  static func displayOrderChecks() {
+    // Screen numbers follow the physical arrangement: the main display is
+    // screen 0 and the rest go left to right, then top to bottom, with the
+    // display id breaking the exact tie a mirrored pair produces.
+    let main = DisplayInfo(display: 7, usable: Rect(x: 0, y: 24, width: 1512, height: 958))
+    let right = DisplayInfo(display: 99, usable: Rect(x: 1512, y: 0, width: 1920, height: 1080))
+    let left = DisplayInfo(
+      display: 456098123, usable: Rect(x: -1920, y: -98, width: 1920, height: 1080))
+    check(
+      orderedDisplays([right, main, left], primaryID: 7).map(\.display) == [7, 456098123, 99],
+      "main display first, then left to right")
+    let above = DisplayInfo(display: 3, usable: Rect(x: 0, y: -800, width: 1000, height: 800))
+    let below = DisplayInfo(display: 5, usable: Rect(x: 0, y: 982, width: 1000, height: 800))
+    check(
+      orderedDisplays([below, above, main], primaryID: 7).map(\.display) == [7, 3, 5],
+      "same column orders top to bottom")
+    let mirrorA = DisplayInfo(display: 11, usable: Rect(x: 0, y: 24, width: 1512, height: 958))
+    let mirrorB = DisplayInfo(display: 9, usable: Rect(x: 0, y: 24, width: 1512, height: 958))
+    check(
+      orderedDisplays([mirrorA, mirrorB], primaryID: 2).map(\.display) == [9, 11],
+      "a mirrored pair keeps a deterministic id order")
+    check(orderedDisplays([], primaryID: 1).isEmpty, "no displays")
+  }
   static func main() throws {
     spaceChecks()
+    displayOrderChecks()
     visibilityChecks()
     appScanBackoffChecks()
     tabSiblingChecks()
@@ -878,12 +902,16 @@ import Foundation
           "a multi-Space window falls back to an ordinary Space")
     check(chooseNativeSpace([950], active: [], normal: []) == 950,
           "an unrecognised membership still yields an ID")
-    check(nativeSpaceSwitchIndex(target: 900, display: display) == 1,
+    check(nativeSpaceSwitchIndex(target: 900, displays: [display]) == 1,
           "the first ordinary Space maps to Control-1")
-    check(nativeSpaceSwitchIndex(target: 901, display: display) == 2,
+    check(nativeSpaceSwitchIndex(target: 901, displays: [display]) == 2,
           "the second ordinary Space maps to Control-2")
-    check(nativeSpaceSwitchIndex(target: 950, display: display) == nil,
+    check(nativeSpaceSwitchIndex(target: 950, displays: [display]) == nil,
           "a fullscreen Space has no workspace shortcut")
+    let sub = NativeSpaceDisplay(
+      display: 20, current: 910, spaces: [NativeSpaceInfo(id: 910, type: 0)])
+    check(nativeSpaceSwitchIndex(target: 910, displays: [display, sub]) == 3,
+          "the next display's first Space continues Mission Control's numbering")
     let ordered = orderNativeSpaces(
       [NativeSpaceDisplay(display: 20, current: 2, spaces: []),
        NativeSpaceDisplay(display: 10, current: 1, spaces: [])],

@@ -94,9 +94,11 @@ main = xmonad $ def { nativeSpaces = True }
 ```
 
 The helper reads each display's Spaces and each window's Space read-only and
-reports them with the snapshot. A fresh session numbers Spaces in display and
-Mission Control order, so workspace 1 is the first Space and workspace 2 the
-second; bindings are then stable by Space ID. Each display shows the workspace
+reports them with the snapshot. Spaces are numbered like Mission Control's
+Desktops: the main display's Spaces are workspaces 1..n in Mission Control
+order, and the next display's start at n+1 (two Spaces on the main display
+put the other display's first Space on workspace 3). The numbering follows
+every change of arrangement or main display. Each display shows the workspace
 bound to its active Space. Windows
 on another Space are retained but never parked or minimized, so switching a
 Space has no restore animation. Per-Space layout, stack and focus are the
@@ -199,8 +201,11 @@ display/Space/window identifiers.
 
 ## Displays and focus
 
-One virtual workspace per display by default. Screen 0 is the macOS primary.
-A replug with the same display ID reclaims its workspace. With
+One virtual workspace per display by default. Screen 0 is the macOS main
+display (the one with the Dock and menu bar); screens after it are numbered in
+the physical arrangement, left to right then top to bottom, so `M-w`/`M-e`/`M-r`
+follow where the displays actually sit rather than the window server's display
+ids. A replug with the same display ID reclaims its workspace. With
 `nativeSpaces = True`, the active Space of each display selects its workspace
 instead; bindings follow the Space ID.
 

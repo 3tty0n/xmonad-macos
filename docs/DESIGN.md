@@ -31,8 +31,8 @@ full-screen suspends tiling.
 
 With `nativeSpaces = True` the helper additionally reports, read-only, the
 Mission Control Spaces of each display and the Space of each window. Policy
-binds each stable Space ID to a workspace tag (fresh sessions use Mission Control order, so
-workspace 1 is the first Space) and shows the bound workspace on the display
+binds each Space ID to a workspace tag in display order (main display first), then Mission
+Control order, so workspace 1 is the main display's first Space, and shows the bound workspace on the display
 whose Space is active. A window on an inactive Space is retained
 but never parked, minimized, placed or focused: switching a native Space only
 changes which workspace is on screen, so there is no restore animation. A plan

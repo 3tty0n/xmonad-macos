@@ -1,7 +1,8 @@
 -- Adapted from xmonad-contrib XMonad.Actions.PhysicalScreens (BSD-3-Clause),
 -- Copyright (c) Nelson Elhage and the Xmonad Community. Screens are numbered
--- left to right, then top to bottom, rather than in the order macOS reports
--- them.
+-- left to right, then top to bottom, counting the main display like any
+-- other. ScreenId 0 is the main display, so the two numberings differ
+-- whenever the main display is not the leftmost.
 module XMonad.Actions.PhysicalScreens
   (PhysicalScreen(..), getScreen, viewScreen, sendToScreen) where
 import XMonad.Core

@@ -55,29 +55,34 @@ planOf s = fst <$> runX conf s makePlan
 
 runSpaceTests :: IO ()
 runSpaceTests = do
-  -- Binding: current Space keeps its display's tag; the rest take the next
-  -- free configured tag, and existing bindings stay put across a reorder.
+  -- Binding: display order (main first), then Mission Control order, into
+  -- the configured tags; a reorder renumbers.
   let shown = M.fromList [(10, "1")]
       ds = spaces 900
-      b = bindSpaces ["1","2","3"] shown M.empty ds
+      b = bindSpaces ["1","2","3"] shown ds
   check "the current Space binds to the tag already on its display"
     (M.lookup 900 b == Just "1")
   check "the next Space takes the next free configured tag"
     (M.lookup 901 b == Just "2" && M.lookup 902 b == Just "3")
-  check "binding a reordered Space list keeps existing Space IDs"
-    (bindSpaces ["1","2","3"] shown b
+  check "a Mission Control reorder renumbers the Spaces in their new order"
+    (bindSpaces ["1","2","3"] shown
        [DisplaySpaces 10 902 [SpaceInfo 902 0, SpaceInfo 900 0, SpaceInfo 901 0]]
-       == b)
+       == M.fromList [(902,"1"),(900,"2"),(901,"3")])
+  check "the main display's Spaces come first; the next display continues"
+    (bindSpaces ["1","2","3"] (M.fromList [(20,"1"),(10,"3")])
+       [DisplaySpaces 20 1540 [SpaceInfo 1540 0, SpaceInfo 1542 0],
+        DisplaySpaces 10 1633 [SpaceInfo 1633 0]]
+       == M.fromList [(1540,"1"),(1542,"2"),(1633,"3")])
   check "a new Space takes the next free tag when the current tag is taken"
-    (M.lookup 901 (bindSpaces ["1"] (M.fromList [(10,"1")]) M.empty
+    (M.lookup 901 (bindSpaces ["1"] (M.fromList [(10,"1")])
        [DisplaySpaces 10 900 [SpaceInfo 900 0, SpaceInfo 901 0]])
        == Just "_space_901")
   check "only ordinary user Spaces are bound"
-    (M.keys (bindSpaces ["1"] (M.fromList [(10,"1")]) M.empty
+    (M.keys (bindSpaces ["1"] (M.fromList [(10,"1")])
        [DisplaySpaces 10 900 [SpaceInfo 900 0, SpaceInfo 950 4]])
        == [900])
   check "a fresh session numbers Spaces in Mission Control order"
-    (let ordinal = bindSpaces ["1","2"] (M.fromList [(10,"1")]) M.empty
+    (let ordinal = bindSpaces ["1","2"] (M.fromList [(10,"1")])
            [DisplaySpaces 10 901 [SpaceInfo 900 0, SpaceInfo 901 0]]
      in M.lookup 900 ordinal == Just "1" && M.lookup 901 ordinal == Just "2")
   let placeholder = initialState cfg []
@@ -87,17 +92,17 @@ runSpaceTests = do
     (M.lookup 900 (spaceBindings fromPlaceholder) == Just "1"
       && M.lookup 901 (spaceBindings fromPlaceholder) == Just "2")
   check "two displays keep their own shown tags"
-    (let two = bindSpaces ["1","3"] (M.fromList [(10,"1"),(20,"3")]) M.empty
+    (let two = bindSpaces ["1","3"] (M.fromList [(10,"1"),(20,"3")])
            [DisplaySpaces 10 900 [SpaceInfo 900 0],
             DisplaySpaces 20 910 [SpaceInfo 910 0]]
      in M.lookup 900 two == Just "1" && M.lookup 910 two == Just "3")
   check "an unobserved display keeps its tag reserved"
-    (let one = bindSpaces ["1","2","3"] (M.fromList [(10,"1"),(20,"2")]) M.empty
+    (let one = bindSpaces ["1","2","3"] (M.fromList [(10,"1"),(20,"2")])
            [DisplaySpaces 10 900 [SpaceInfo 900 0, SpaceInfo 901 0]]
      in M.lookup 900 one == Just "1" && M.lookup 901 one == Just "3")
   check "a destroyed Space loses its binding"
     (M.keys b == [900,901,902]
-      && M.keys (bindSpaces ["1","2","3"] shown b
+      && M.keys (bindSpaces ["1","2","3"] shown
            [DisplaySpaces 10 900 [SpaceInfo 900 0]]) == [900])
 
   -- Following: each display shows the workspace bound to its active Space.
@@ -208,7 +213,7 @@ runSpaceTests = do
   -- Two displays: each screen follows its own active Space, and switching
   -- one display's Space does not move the other screen or the focus.
   let shown2 = M.fromList [(10, "1"), (20, "2")]
-      b2 = bindSpaces ["1","2","3"] shown2 M.empty
+      b2 = bindSpaces ["1","2","3"] shown2
         [DisplaySpaces 10 900 [SpaceInfo 900 0, SpaceInfo 901 0],
          DisplaySpaces 20 910 [SpaceInfo 910 0]]
       ws2 = windowset (initialState cfg [DisplayInfo 10 screen, DisplayInfo 20 screen2])

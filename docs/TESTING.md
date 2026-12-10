@@ -38,6 +38,13 @@ hotplug or mixed Retina.
 
 ## Recorded results
 
+- 2026-12-10: display ordering now follows the physical arrangement (main
+  display first, then left to right, top to bottom) instead of the window
+  server's display-id order. `make check` passed: 515 portable Swift checks
+  (four new `orderedDisplays` cases), 592 static checks, the Haskell core
+  tests and the NDJSON integration. A read-only `NSScreen` probe on this
+  two-display Mac (main 3360x1860 on top, 1800x1131 below) confirmed the
+  reported order; on-desktop verification after install is pending.
 - Earlier desktop run: macOS 26.6.2, arm64, GHC 9.12.3, cabal 3.18.1.0,
   Swift 6.2. Handshake, tiling, `M-0`, Finder hide/restore, recompile/restart
   and quit were confirmed.

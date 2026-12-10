@@ -44,6 +44,20 @@ struct DisplayInfo: Codable, Equatable {
   var display: Int
   var usable: Rect
 }
+// Screen numbers are policy: the main display is screen 0 and every other
+// display follows the physical arrangement, left to right then top to bottom,
+// so a screen's number matches where the display sits instead of the order
+// the window server enumerated it in. The display id only breaks exact ties,
+// which a mirrored pair produces.
+func orderedDisplays(_ displays: [DisplayInfo], primaryID: Int) -> [DisplayInfo] {
+  displays.sorted { a, b in
+    if a.display == primaryID { return b.display != primaryID }
+    if b.display == primaryID { return false }
+    if a.usable.x != b.usable.x { return a.usable.x < b.usable.x }
+    if a.usable.y != b.usable.y { return a.usable.y < b.usable.y }
+    return a.display < b.display
+  }
+}
 // One native Mission Control Space. type 0 is an ordinary user Space; a
 // fullscreen Space has its own type and is not bound to a workspace. These
 // types are shared with the portable wire tests; the SkyLight reader that
@@ -70,11 +84,12 @@ func chooseNativeSpace(_ ids: [UInt64], active: Set<UInt64>, normal: Set<UInt64>
   ids.first(where: active.contains) ?? ids.first(where: normal.contains) ?? ids.first
 }
 // Mission Control's default Ctrl+1..9 shortcuts; the helper forwards a switch
-// it cannot perform read-only. Only the first nine ordinary Spaces have one.
-func nativeSpaceSwitchIndex(target: UInt64, display: NativeSpaceDisplay) -> Int? {
-  guard let index = normalNativeSpaces(display).firstIndex(where: { $0.id == target }),
-    index < 9
-  else { return nil }
+// it cannot perform read-only. Mission Control numbers Desktops across
+// displays, the main display's first, so `displays` must be in display order
+// (orderNativeSpaces). Only the first nine ordinary Spaces have a shortcut.
+func nativeSpaceSwitchIndex(target: UInt64, displays: [NativeSpaceDisplay]) -> Int? {
+  let ids = displays.flatMap { normalNativeSpaces($0).map(\.id) }
+  guard let index = ids.firstIndex(of: target), index < 9 else { return nil }
   return index + 1
 }
 // Bind Spaces in the same order the displays are laid out (primary first),

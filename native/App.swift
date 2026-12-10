@@ -86,22 +86,19 @@ func displayInfo() -> [DisplayInfo] {
       == primaryID
   }
   let top = (primary ?? screens.first)?.frame.maxY ?? 0
-  return screens.compactMap { s -> DisplayInfo? in
-    guard
-      let id = (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
-        .intValue
-    else { return nil }
-    let r = s.visibleFrame
-    guard let rect = Rect(CGRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height))
-    else {
-      return nil
-    }
-    return DisplayInfo(display: id, usable: rect)
-  }.sorted { a, b in
-    if a.display == primaryID { return b.display != primaryID }
-    if b.display == primaryID { return false }
-    return a.display < b.display
-  }
+  return orderedDisplays(
+    screens.compactMap { s -> DisplayInfo? in
+      guard
+        let id = (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
+          .intValue
+      else { return nil }
+      let r = s.visibleFrame
+      guard let rect = Rect(CGRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height))
+      else {
+        return nil
+      }
+      return DisplayInfo(display: id, usable: rect)
+    }, primaryID: primaryID)
 }
 let suppressDefaultsKey = "SuppressSystemShortcuts"
 let logKeysDefaultsKey = "LogKeyEvents"
@@ -1439,12 +1436,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       pendingSwitch = nil
     }
     let displays = lastSpaces.isEmpty
-      ? (NativeSpaceReader.shared.displaySpaces() ?? []) : lastSpaces
-    guard let display = displays.first(where: { $0.display == target.display }) else {
+      ? orderNativeSpaces(
+        NativeSpaceReader.shared.displaySpaces() ?? [], displays: displayInfo())
+      : lastSpaces
+    guard displays.contains(where: { $0.display == target.display }) else {
       logMessage("Native Space switch: display \(target.display) is no longer known")
       return
     }
-    guard let index = nativeSpaceSwitchIndex(target: target.space, display: display) else {
+    guard let index = nativeSpaceSwitchIndex(target: target.space, displays: displays) else {
       logMessage("Native Space switch: no Mission Control shortcut for Space \(target.space)")
       return
     }
@@ -1524,8 +1523,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           return
         }
         if modifiersAreClear(self.keyboard.currentModifiers()) {
-          guard let display = self.lastSpaces.first(where: { $0.display == target.display }),
-            let index = nativeSpaceSwitchIndex(target: target.space, display: display)
+          guard self.lastSpaces.contains(where: { $0.display == target.display }),
+            let index = nativeSpaceSwitchIndex(target: target.space, displays: self.lastSpaces)
           else {
             self.finishSwitch(target, token: token, reached: false, attempt: attempt)
             return

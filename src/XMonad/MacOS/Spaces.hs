@@ -32,19 +32,17 @@ activeSpaceIds = S.fromList . map spaceCurrent
 displaySpacesByDisplay :: [DisplaySpaces] -> M.Map Int DisplaySpaces
 displaySpacesByDisplay = M.fromList . map (\d -> (spaceDisplay d, d))
 
--- Bind every live Space to a workspace tag. A fresh session (no previous
--- bindings) numbers Spaces in display and Mission Control order: the first
--- Space is workspace 1, the second workspace 2, and so on. This is what makes
--- M-1 mean the first Space. Once a Space has a tag, the binding survives for
--- the life of that Space, so a Mission Control reorder does not shuffle
--- layouts. New Spaces take the next free configured tag, or a generated
--- @_space_<id>@ tag when the configuration is exhausted.
-bindSpaces :: [WorkspaceId] -> M.Map Int WorkspaceId
-           -> M.Map SpaceId WorkspaceId -> [DisplaySpaces]
+-- Bind every live Space to a workspace tag, in display order (the main
+-- display first, as the helper reports it) and then Mission Control order:
+-- the main display's Spaces are workspaces 1..n and the next display's start
+-- at n+1, matching Mission Control's Desktop numbering and its Control-N
+-- shortcuts. The binding is recomputed from every complete world, so a
+-- Mission Control reorder or a change of main display renumbers the Spaces
+-- instead of keeping a numbering from an earlier arrangement. Spaces beyond
+-- the configured tags get a generated @_space_<id>@ tag.
+bindSpaces :: [WorkspaceId] -> M.Map Int WorkspaceId -> [DisplaySpaces]
            -> M.Map SpaceId WorkspaceId
-bindSpaces configured shownTags previous ds
-  | M.null previous = ordinalBindings configured shownTags ds
-  | otherwise = stableBindings configured shownTags previous ds
+bindSpaces = ordinalBindings
 
 -- Tags on screens this generation could not read, or on a display whose
 -- current Space is not an ordinary one, are still in use: never hand them to
@@ -64,8 +62,8 @@ freshGeneratedTag used sid = go (0 :: Int)
       let t = if n == 0 then base else base ++ "_" ++ show n
       in if S.notMember t used then t else go (n + 1)
 
--- First session: display order, then Mission Control order, into the
--- configured workspace tags in order.
+-- Display order, then Mission Control order, into the configured workspace
+-- tags in order.
 ordinalBindings :: [WorkspaceId] -> M.Map Int WorkspaceId
                 -> [DisplaySpaces] -> M.Map SpaceId WorkspaceId
 ordinalBindings configured shownTags ds = fst (foldl' assign (M.empty, reserved) slots)
@@ -78,53 +76,6 @@ ordinalBindings configured shownTags ds = fst (foldl' assign (M.empty, reserved)
       | otherwise =
           let t = freshGeneratedTag (S.union u reserved) sid
           in (M.insert sid t m, S.insert t u)
-
--- Later snapshots keep existing Space IDs stable and only fill in new ones.
-stableBindings :: [WorkspaceId] -> M.Map Int WorkspaceId
-               -> M.Map SpaceId WorkspaceId -> [DisplaySpaces]
-               -> M.Map SpaceId WorkspaceId
-stableBindings configured shownTags previous ds = fst (foldl' assignRest secondPass ds)
-  where
-    live = S.fromList [spaceId s | d <- ds, s <- normalSpaces d]
-    kept = M.restrictKeys previous live
-    used = S.fromList (M.elems kept)
-    reservedShown = reservedShownTags shownTags ds
-    candidates u =
-      [t | t <- configured, S.notMember t u, S.notMember t reservedShown]
-    -- First claim every display's current Space with the tag it is already
-    -- showing. This is a separate pass so display 1's fallback cannot take
-    -- display 2's shown tag before display 2 is considered.
-    shownPass = foldl' assignShown (kept, used) ds
-    assignShown (m, u) d
-      | spaceCurrent d `notElem` normalSpaceIds d = (m, u)
-      | M.member (spaceCurrent d) m = (m, u)
-      | Just t <- M.lookup (spaceDisplay d) shownTags, S.notMember t u =
-          (M.insert (spaceCurrent d) t m, S.insert t u)
-      | otherwise = (m, u)
-    -- Then give any current Space that could not keep its tag the next free
-    -- configured tag.
-    secondPass = foldl' assignFallback shownPass ds
-    assignFallback (m, u) d
-      | spaceCurrent d `notElem` normalSpaceIds d = (m, u)
-      | M.member (spaceCurrent d) m = (m, u)
-      | Just t <- find (`S.notMember` u) (candidates u) =
-          (M.insert (spaceCurrent d) t m, S.insert t u)
-      | otherwise = insertGenerated m u (spaceCurrent d)
-    -- The remaining Spaces take the next free configured tag, or a generated
-    -- tag if the configuration has no tag left.
-    assignRest (m, u) d =
-      foldl' (assignSpace (spaceDisplay d) (spaceCurrent d)) (m, u) (ordered d)
-    ordered d = case normalSpaceIds d of
-      ids | spaceCurrent d `elem` ids -> spaceCurrent d : filter (/= spaceCurrent d) ids
-          | otherwise -> ids
-    assignSpace _ _ (m, u) sid | M.member sid m = (m, u)
-    assignSpace _ _ (m, u) sid
-      | Just t <- find (`S.notMember` u) (candidates u) =
-          (M.insert sid t m, S.insert t u)
-      | otherwise = insertGenerated m u sid
-    insertGenerated m u sid =
-      let t = freshGeneratedTag (S.union u reservedShown) sid
-      in (M.insert sid t m, S.insert t u)
 
 tagForSpace :: M.Map SpaceId WorkspaceId -> Maybe SpaceId -> Maybe WorkspaceId
 tagForSpace bindings = (>>= (`M.lookup` bindings))
