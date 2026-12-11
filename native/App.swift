@@ -653,10 +653,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let apps = descriptors()
       axQueue.async { [weak self] in
         guard let self = self else { return }
-        self.store.recover(apps: apps, displays: displayInfo())
+        let outcome = self.store.recover(apps: apps, displays: displayInfo())
         let remaining = self.store.journal.entries.count
         DispatchQueue.main.async {
           self.recovering = false
+          logMessage(
+            "Recovery: restored \(outcome.restored), ended \(outcome.destroyed), kept "
+              + "\(outcome.ambiguous) ambiguous and \(outcome.unavailable) unreadable")
           if remaining > 0 {
             self.setStatus("\(remaining) unresolved recovery entries; see log and recovery.json")
             logMessage("Resume stopped: \(remaining) unresolved recovery entries")
@@ -1969,7 +1972,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     return .terminateNow
   }
   private func persistSession(_ checkpoint: JSONValue, prints: [WindowPrint]) {
-    let file = SessionFile(checkpoint: checkpoint, prints: prints)
+    let file = SessionEnvelope(
+      version: currentSessionVersion, checkpoint: checkpoint, prints: prints)
     guard let data = try? JSONEncoder().encode(file) else { return }
     if data == lastPersistedSessionData || data == pendingSessionData { return }
     pendingSessionData = data
@@ -1994,8 +1998,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
   }
   private func loadSession(prints: [WindowPrint], epoch: Int) -> JSONValue? {
-    guard let data = try? Data(contentsOf: Paths.session),
-      let file = try? JSONDecoder().decode(SessionFile.self, from: data)
+    guard let data = try? Data(contentsOf: Paths.session), let file = decodeSession(data)
     else { return nil }
     let map = matchWindowPrints(old: file.prints, new: prints)
     guard !map.isEmpty else { return nil }
@@ -2141,8 +2144,11 @@ struct XMonadMacMain {
         exit(2)
       }
       let store = AXStore(journal: journal, relay: NotificationRelay())
-      store.recover(apps: descriptors(), displays: displayInfo())
-      print("Unresolved recovery entries: \(journal.entries.count)")
+      let outcome = store.recover(apps: descriptors(), displays: displayInfo())
+      // Redacted by design: counts only, no titles or frames on stdout.
+      print(
+        "Recovery: restored \(outcome.restored), removed \(outcome.destroyed) ended, kept "
+          + "\(outcome.kept) unresolved (details in the private log)")
       if !journal.entries.isEmpty { exit(2) }
     } catch {
       fputs("Recovery: \(error)\n", stderr)

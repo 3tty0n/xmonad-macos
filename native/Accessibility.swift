@@ -1841,22 +1841,28 @@ final class AXStore {
 
   // A new bridge has no valid old AX handles. Reattach only by an unambiguous
   // process-instance + AXIdentifier, or process-instance + title + frame match.
-  // Entries whose application instance ended can be safely discarded.
-  func recover(apps: [AppDescriptor], displays: [DisplayInfo]) {
+  // An entry is removed only when its process instance positively ended; an
+  // app that is alive but unreadable now, or a window that matched nothing yet,
+  // keeps its entry — an unresolved title is not proof the window is gone.
+  func recover(apps: [AppDescriptor], displays: [DisplayInfo]) -> RecoveryOutcome {
     self.displays = displays
+    var outcome = RecoveryOutcome()
     for entry in journal.entries {
-      guard
-        let app = apps.first(where: {
-          $0.pid == entry.pid && $0.bundle == entry.bundle && entry.launch > 0
-            && abs($0.launch - entry.launch) < 0.01
-        })
-      else {
+      guard let app = descriptorForEntry(entry, in: apps) else {
         try? journal.remove(entry.token)
+        outcome.destroyed += 1
+        logMessage("Recovery removed the entry for PID \(entry.pid): its process instance ended")
         continue
       }
       let root = AXUIElementCreateApplication(app.pid)
       AXUIElementSetMessagingTimeout(root, 0.15)
-      guard let windows = axCopy(root, kAXWindowsAttribute) as? [AXUIElement] else { continue }
+      guard let windows = axCopy(root, kAXWindowsAttribute) as? [AXUIElement] else {
+        // The instance is alive but is not answering; the window may well
+        // still be there. Keep the entry for a later run.
+        outcome.unavailable += 1
+        logMessage("Recovery cannot read the windows of PID \(entry.pid); journal retained")
+        continue
+      }
       let matches = windows.filter { e in
         if !entry.identifier.isEmpty {
           return axString(e, kAXIdentifierAttribute) == entry.identifier
@@ -1869,6 +1875,7 @@ final class AXStore {
         return frame.near(entry.frame) || !onAnyDisplay(frame)
       }
       guard matches.count == 1, let e = matches.first, let frame = axFrame(e) else {
+        outcome.ambiguous += 1
         logMessage(
           "Recovery left ambiguous/unavailable window for PID \(entry.pid); journal retained.")
         continue
@@ -1878,8 +1885,34 @@ final class AXStore {
       r.token = entry.token
       records[r.wid] = r
       restore(r)
+      outcome.restored += 1
     }
     restoreAll()
+    return outcome
+  }
+  // The descriptor of a journaled instance the running list does not show. An
+  // accessory app whose only window is minimized is absent from that list
+  // while the process lives, so its instance is verified directly and the
+  // descriptor is rebuilt from the journal; nil means the instance positively
+  // ended and the entry can be removed.
+  private func descriptorForEntry(_ entry: RecoveryEntry, in apps: [AppDescriptor])
+    -> AppDescriptor?
+  {
+    if let app = apps.first(where: {
+      $0.pid == entry.pid && $0.bundle == entry.bundle && entry.launch > 0
+        && abs($0.launch - entry.launch) < 0.01
+    }) { return app }
+    switch classifyInstance(
+      pid: entry.pid, recordedLaunch: entry.launch, observedLaunch: processStartTime(entry.pid))
+    {
+    case .ended: return nil
+    case .running:
+      let name = NSWorkspace.shared.runningApplications
+        .first { $0.processIdentifier == entry.pid }?.localizedName ?? entry.bundle
+      return AppDescriptor(
+        pid: entry.pid, name: name, bundle: entry.bundle, launch: entry.launch,
+        hidden: false, accessory: true)
+    }
   }
 }
 

@@ -852,6 +852,62 @@ import Foundation
     check(
       matchWindowPrints(old: [titled], new: [titledNew])[2] == 50,
       "fingerprint remaps unique title and frame")
+    // Recovery: only positive proof ends a journaled process instance.
+    let me = getpid()
+    let myStart = processStartTime(me)
+    check(
+      classifyInstance(pid: 999_999, recordedLaunch: myStart, observedLaunch: nil) == .ended,
+      "ESRCH is positive proof the instance ended")
+    check(
+      classifyInstance(pid: me, recordedLaunch: myStart, observedLaunch: myStart) == .running,
+      "a matching launch time is the same instance")
+    check(
+      classifyInstance(pid: me, recordedLaunch: myStart + 10, observedLaunch: myStart) == .ended,
+      "a launch-time mismatch means the PID was reused")
+    check(
+      classifyInstance(pid: me, recordedLaunch: myStart, observedLaunch: 0) == .running,
+      "an unreadable start time is inconclusive, not gone")
+    check(
+      classifyInstance(pid: me, recordedLaunch: 0, observedLaunch: myStart) == .running,
+      "an unrecorded launch time never removes an entry")
+    // The instance-verified identifier pass wins over the identifier-only pass
+    // when two instances of one bundle carry the same AXIdentifier, and the
+    // identifier-only pass still restores across an app restart.
+    let instOld = WindowPrint(
+      wid: 3, pid: 7, launch: 100, bundle: "b", identifier: "main", title: "t", frame: primary)
+    let instSame = WindowPrint(
+      wid: 200, pid: 7, launch: 100, bundle: "b", identifier: "main", title: "t", frame: primary)
+    let instOther = WindowPrint(
+      wid: 201, pid: 8, launch: 500, bundle: "b", identifier: "main", title: "t", frame: primary)
+    check(
+      matchWindowPrints(old: [instOld], new: [instSame, instOther])[3] == 200,
+      "the same process instance wins the identifier match")
+    check(
+      matchWindowPrints(old: [instOld], new: [instOther])[3] == 201,
+      "an identifier-only match still restores across an app restart")
+    // The session file is versioned: a future version is refused, the legacy
+    // bare shape is still readable.
+    let sess = SessionFile(checkpoint: JSONValue.object(["savedEpoch": .number(1)]), prints: [])
+    if let data = try? JSONEncoder().encode(
+      SessionEnvelope(version: currentSessionVersion, checkpoint: sess.checkpoint, prints: [])),
+      let decoded = decodeSession(data), decoded.prints.isEmpty
+    {
+      check(true, "a versioned session file round-trips")
+    } else {
+      check(false, "versioned session round trip")
+    }
+    if let data = try? JSONEncoder().encode(sess), let decoded = decodeSession(data) {
+      check(decoded.prints.isEmpty, "a legacy session file is still readable")
+    } else {
+      check(false, "legacy session read")
+    }
+    if let data = try? JSONEncoder().encode(
+      SessionEnvelope(version: currentSessionVersion + 1, checkpoint: sess.checkpoint, prints: []))
+    {
+      check(decodeSession(data) == nil, "a future session version is refused, not misdecoded")
+    } else {
+      check(false, "future session encode")
+    }
     var ck = JSONValue.object([
       "savedVersion": .number(1), "savedEpoch": .number(7),
       "savedWindows": .array([.number(1)]), "savedFocus": .number(1),

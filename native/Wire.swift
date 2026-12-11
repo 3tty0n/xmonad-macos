@@ -725,6 +725,25 @@ func processWasReplaced(recorded: Double, observed: Double?) -> Bool {
   guard let observed, recorded > 0, observed > 0 else { return false }
   return abs(recorded - observed) >= 0.01
 }
+// The fate of a journaled process instance judged against the system as it is
+// now. Only two answers are positive: ESRCH, no such process exists, and a
+// launch-time mismatch, the PID now belongs to another process. An unreadable
+// start time or a kill we may not send is inconclusive and must never remove
+// an entry: an accessory app whose only window is minimized is absent from the
+// running list while its window lives on.
+enum InstanceFate: Equatable { case ended, running }
+func classifyInstance(pid: Int32, recordedLaunch: Double, observedLaunch: Double?) -> InstanceFate {
+  guard let observed = observedLaunch, observed > 0 else {
+    return kill(pid, 0) == -1 && errno == ESRCH ? .ended : .running
+  }
+  return processWasReplaced(recorded: recordedLaunch, observed: observed) ? .ended : .running
+}
+// Two prints name the same running process instance. An unreadable launch time
+// is not evidence of a different instance, but it is not positive proof either,
+// so the instance-verified matches below require both launch times to be known.
+func sameProcessInstance(_ a: WindowPrint, _ b: WindowPrint) -> Bool {
+  a.pid == b.pid && a.launch > 0 && b.launch > 0 && abs(a.launch - b.launch) < 0.01
+}
 struct Snapshot: Encodable {
   let type = "snapshot"
   var generation: Int, epoch: Int, screens: [DisplayInfo], windows: [WindowInfo]
@@ -1113,6 +1132,14 @@ func matchWindowPrints(old: [WindowPrint], new: [WindowPrint]) -> [UInt64: UInt6
       }
     }
   }
+  // The instance-verified passes run first: a matching process instance plus a
+  // public identifier is the strongest evidence, and it must win before the
+  // weaker identifier-only pass can hand the same window to another instance
+  // of the bundle (an app restarted between the checkpoint and this scan).
+  unique { sameProcessInstance($0, $1) && !$0.identifier.isEmpty
+    && $0.bundle == $1.bundle && $0.identifier == $1.identifier }
+  unique { sameProcessInstance($0, $1)
+    && $0.title == $1.title && $0.frame.near($1.frame, tolerance: 8) }
   unique { !$0.identifier.isEmpty && $0.bundle == $1.bundle && $0.identifier == $1.identifier }
   unique { $0.bundle == $1.bundle && $0.title == $1.title && $0.frame.near($1.frame, tolerance: 8) }
   return map
@@ -1159,6 +1186,29 @@ func remapCheckpoint(_ value: JSONValue, map: [UInt64: UInt64], epoch: Int) -> J
 struct SessionFile: Codable {
   var checkpoint: JSONValue
   var prints: [WindowPrint]
+}
+// The session file carries a version so a future format is refused instead of
+// decoded as the wrong shape; the legacy bare object is still readable and the
+// next persist rewrites it versioned.
+struct SessionEnvelope: Codable {
+  var version: Int
+  var checkpoint: JSONValue
+  var prints: [WindowPrint]
+}
+let currentSessionVersion = 1
+func decodeSession(_ data: Data) -> SessionFile? {
+  if let envelope = try? JSONDecoder().decode(SessionEnvelope.self, from: data) {
+    guard envelope.version == currentSessionVersion else { return nil }
+    return SessionFile(checkpoint: envelope.checkpoint, prints: envelope.prints)
+  }
+  return try? JSONDecoder().decode(SessionFile.self, from: data)
+}
+// What a recovery run concluded about each journaled entry. Only a positively
+// ended process instance removes an entry; an app that is alive but unreadable
+// now, or a window that matched nothing yet, keeps its entry for a later run.
+struct RecoveryOutcome: Equatable {
+  var restored = 0, destroyed = 0, ambiguous = 0, unavailable = 0
+  var kept: Int { ambiguous + unavailable }
 }
 func resizeFloor(_ minSize: (Int, Int)?) -> (Int, Int) {
   (max(1, minSize?.0 ?? 80), max(1, minSize?.1 ?? 60))

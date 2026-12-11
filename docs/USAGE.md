@@ -245,9 +245,11 @@ is reserved for the protocol.
 
 `./scripts/signing-identity.sh` makes the Accessibility grant survive
 rebuilds. `xmonad recover` restores WM-hidden windows after a crash.
-Ambiguous records are kept, not guessed. `xmonad recover --report` prints the
-journal format, entry count, any load error and the quarantine path, but never
-window titles.
+Ambiguous records are kept, not guessed: an entry is removed only when its
+process instance positively ended (no such PID, or the PID was reused), while
+an app that is alive but unreadable keeps its entry for a later run.
+`xmonad recover --report` prints the journal format, entry count, any load
+error and the quarantine path, but never window titles.
 
 `./scripts/make-upstream-fork.sh` grafts this tree under `macos/` onto
 xmonad at `a9a8b5c1`.
