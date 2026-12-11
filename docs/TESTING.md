@@ -44,6 +44,30 @@ display hotplug or mixed Retina.
 
 ## Recorded results
 
+- 2026-12-11: native Space switch latency investigation (A1), read-only
+  probes plus controlled chord experiments on this machine (macOS 26.6.2,
+  arm64, single display, 9 user Spaces). Measured: a clean Control-`n` chord
+  posted from a private source flips the display in 250-370 ms, and
+  consecutive chords to different desktops 250 ms or more apart are all
+  accepted — there is no long WindowServer drop window for clean chords.
+  `SLSManagedDisplayIsAnimating` resolves but returned false through two
+  observed switches, so the `driveSwitch` animation gate is inert on this
+  OS; the post/verify/re-post loop carries the retry. The helper's
+  stray-modifier dance (release Option, chord, re-press) with a synthetically
+  held Option completed 6 consecutive switches at ~700 ms intervals, every
+  one confirmed by a single post (~280 ms). `bridge.log` shows that rapid
+  Option-`n` bursts on the current build (from 2026-12-10 21:37) need 3 posts
+  (~1.1 s to confirm) for roughly a third of the switches, while the older
+  deferred build (until 2026-12-10 21:28) failed hard instead; the current
+  build never exceeded its 3 s budget. None of the failures reproduced with
+  synthetic modifier state; the remaining untested variable is the physical
+  modifier device state (a physically held Option may be seen by the
+  WindowServer's shortcut matcher as Control-Option-N regardless of the
+  synthetic release). The `held=80000` log field is ambiguous: the dance's
+  Option re-press leaves the same residue in the system state even when no
+  physical key is held. No behavior change was made — every measured case
+  recovers through the re-post loop, and the gate is left in place because it
+  may work on other OS versions.
 - 2026-12-11: the ax-test harness grew a multi-display check (per-screen
   placement via the fixture's new `move-to-screen`, `onDisplay` association
   and frame conversion on each display, and a straddling-window overlap rule

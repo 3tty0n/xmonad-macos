@@ -144,6 +144,9 @@ final class NativeSpaceReader {
   // True while the display is moving between Spaces. The WindowServer drops
   // a Mission Control shortcut posted during that animation. False when the
   // symbol is missing, so callers fall back to posting and verifying.
+  // Measured 2026-12-11 on macOS 26.6.2: the symbol resolves but stays false
+  // through two observed switches (polled every ~65 ms across the flip), so
+  // the gate is inert there; the post/verify/re-post loop carries the retry.
   func isAnimating(display: Int) -> Bool {
     guard let fn = displayIsAnimatingFn, connectionID != 0,
       let uuid = CGDisplayCreateUUIDFromDisplayID(CGDirectDisplayID(display))?

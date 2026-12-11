@@ -4,6 +4,45 @@ Written when a version tag is cut; between tags, see the git log.
 
 ## 1.3.0 - 2026-12-09
 
+- Opt-in native Spaces mode (`nativeSpaces = True`): the helper reads each
+  display's Spaces and every window's Space membership through read-only
+  private symbols, and the engine binds Space IDs to workspace tags in
+  display and Mission Control order, so workspace 1 is the first Space.
+  Windows follow their own Space, and windows on inactive Spaces are neither
+  parked nor minimized. If the symbols are unavailable or no complete Space
+  world can be read, the mode reports unavailable and virtual workspaces
+  continue.
+- `M-1..9` in native Spaces mode posts the Mission Control chord right after
+  the plan instead of waiting for the switch to settle: the synthetic
+  Control-`n` goes out at once, the window server is polled to confirm the
+  change, and keys pressed while the destination Space settles are held and
+  replayed after the fresh snapshot, so rapid taps no longer fall into a
+  dead zone.
+- `M-S-<n>` and screen shifts move the window to the target native Space
+  through the WindowManagement bridge, the same transaction path the Dock
+  uses with SIP left enabled. Fullscreen Spaces are refused as targets, and
+  a move that never lands returns the window to its Space's workspace after
+  a deadline.
+- Older checkpoints carry a binding scheme field; scheme version 3 is the
+  ordinal scheme and older bindings are migrated once. The placeholder
+  screen 0 that exists before the first snapshot no longer reserves
+  workspace 1.
+- Public-API Spaces modes: `tilingOnly` keeps one workspace per display and
+  rebuilds the StackSet from the windows the active Space shows, and
+  `parkOnlyHides` parks hidden windows without minimizing them, removing the
+  Dock restore animation at the cost of a Mission Control corner sliver.
+- The `fullSpaces` control plane talks to an externally installed privileged
+  backend over a user-owned Unix socket for switch, create, destroy and
+  cross-Space move requests. This repository does not disable SIP, inject
+  into Dock or ship that backend; without a backend every plan is held and
+  the session pauses with the socket path rather than touching the desktop.
+- A window that refuses every planned frame, a fixed-size status window for
+  example, is floated at the frame it keeps after three refused writes, so
+  the rest of the workspace tiles cleanly; `M-t` re-tiles it by hand.
+- A window the app closed with Cmd-W but that stays a member of the active
+  Space while ordered out and undrawn is treated as gone rather than
+  visible, so its tile and border no longer linger.
+
 ## 1.2.5 - 2026-12-06
 
 - A mod-drag floats a window the way upstream does, on motion. A mod-click
