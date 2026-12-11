@@ -85,13 +85,22 @@ rescreenWith ds ws aff = (ws { W.current=cur, W.visible=filter ((/=W.screen cur)
       Just w -> ((d,w):acc,p)
       Nothing -> case p of
         w:rest -> ((d,w):acc,rest)
-        [] -> error "rescreen: impossible empty workspace pool"
+        -- The pool is sized to cover every unretained display, so this is
+        -- unreachable while display ids stay unique. Mint a fresh workspace
+        -- instead of aborting the session if that invariant is ever broken.
+        [] -> ((d,W.Workspace (freshTag (map W.tag allWS ++ map (W.tag . snd) acc))
+                  template Nothing):acc,p)
     scrs = [W.Screen w n (SD (usable d) (display d)) | (n,(d,w)) <- zip [0..] assignments]
     wanted = displayID (W.screenDetail $ W.current ws)
     cur = fromMaybe (head scrs) $ find ((==wanted) . displayID . W.screenDetail) scrs
     selectedTags = map (W.tag . W.workspace) scrs
     nextAff = [(d,t) | (d,t) <- aff, d `notElem` map display ds]
               ++ [(displayID (W.screenDetail sc), W.tag (W.workspace sc)) | sc <- scrs]
+
+-- A tag no used list already claims, for the defensive allocation fallbacks.
+freshTag :: [String] -> String
+freshTag used = head [ "_screen_" ++ show n | n <- [(1::Int)..]
+                      , ("_screen_" ++ show n) `notElem` used ]
 
 rationalRect :: Rectangle -> Rectangle -> W.RationalRect
 rationalRect (Rectangle sx sy sw sh) (Rectangle x y w h) = W.RationalRect
@@ -909,7 +918,7 @@ rebuild c ds live saved = W.view (savedCurrent saved) placed {W.floating=floats}
     tags = nub (map W.tag (W.workspaces base)
                 ++ map snd (fromMaybe [] (savedSpaceBindings saved)))
     workspaces' = restoreWorkspaces c live saved tags
-    placed = assignScreens base ds saved tags workspaces'
+    placed = assignScreens c base ds saved tags workspaces'
     floats = restoreFloats saved placed
 
 -- One workspace per known tag, holding the windows the checkpoint listed that
@@ -937,9 +946,9 @@ savedLayoutOr c sw = case readsLayout (layoutHook c) (savedLayout sw) of
 
 -- Give each display the workspace it had, provided that display is still
 -- attached and no other display has already taken that workspace.
-assignScreens :: WindowSet -> [DisplayInfo] -> Saved -> [WorkspaceId]
-              -> [WindowSpace] -> WindowSet
-assignScreens base ds saved tags workspaces' = case screens of
+assignScreens :: XConfig Layout -> WindowSet -> [DisplayInfo] -> Saved
+              -> [WorkspaceId] -> [WindowSpace] -> WindowSet
+assignScreens c base ds saved tags workspaces' = case screens of
   [] -> base
   sc:rest -> base {W.current=sc,W.visible=rest,W.hidden=offScreen}
   where
@@ -954,7 +963,11 @@ assignScreens base ds saved tags workspaces' = case screens of
         taken = map (W.tag . W.workspace) acc
         preferred = lookup (display d) requested >>= \t ->
           find (\w -> W.tag w == t && t `notElem` taken) workspaces'
-        chosen = fromMaybe (error "checkpoint display allocation")
+        -- workspaces' covers every display, so this fallback is unreachable
+        -- while that invariant holds; mint a fresh workspace rather than
+        -- aborting the restore if it ever does not.
+        chosen = fromMaybe (W.Workspace (freshTag (map W.tag workspaces' ++ taken))
+                            (layoutHook c) Nothing)
           (preferred <|> find ((`notElem` taken) . W.tag) (pool ++ workspaces'))
     onScreen = map (W.tag . W.workspace) screens
     offScreen = filter ((`notElem` onScreen) . W.tag) workspaces'
@@ -1060,23 +1073,26 @@ loop conf keymap s = do
   eof <- hIsEOF stdin
   unless eof $ do
     line <- BS.hGetLine stdin
-    when (BS.length line > maxLine) $
-      ioError (userError "Protocol line exceeds 1 MiB")
-    case eitherDecodeStrict' line of
-      Left e -> hPutStrLn stderr ("Protocol error: " ++ e) >> loop conf keymap s
-      Right ExitEvent ->
-        () <$ runX conf s (catchX (broadcastMessage ReleaseResources) (pure ()))
-      Right PingEvent -> do
-        emit (object ["type" .= ("pong" :: String)])
-        loop conf keymap s
-      Right event -> do
-        (_,s') <- runX conf s (catchX (handleEvent keymap event) (pure ()))
-        -- Before the first snapshot there is no world to plan for.
-        if generation s' < 0 then loop conf keymap s' else do
-          (plan,s'') <- runX conf s' makePlan
-          emit plan
-          mapM_ (emit . commandJSON) (commands s'')
-          loop conf keymap (s'' {commands=[]})
+    -- NDJSON is line-delimited, so an over-long line is reported and skipped
+    -- like any other protocol error; the stream stays in sync.
+    if BS.length line > maxLine
+      then do hPutStrLn stderr "Protocol error: line exceeds 1 MiB; skipped"
+              loop conf keymap s
+      else case eitherDecodeStrict' line of
+        Left e -> hPutStrLn stderr ("Protocol error: " ++ e) >> loop conf keymap s
+        Right ExitEvent ->
+          () <$ runX conf s (catchX (broadcastMessage ReleaseResources) (pure ()))
+        Right PingEvent -> do
+          emit (object ["type" .= ("pong" :: String)])
+          loop conf keymap s
+        Right event -> do
+          (_,s') <- runX conf s (catchX (handleEvent keymap event) (pure ()))
+          -- Before the first snapshot there is no world to plan for.
+          if generation s' < 0 then loop conf keymap s' else do
+            (plan,s'') <- runX conf s' makePlan
+            emit plan
+            mapM_ (emit . commandJSON) (commands s'')
+            loop conf keymap (s'' {commands=[]})
   where maxLine = 1048576
 
 handleEvent :: M.Map (KeyMask,KeySym) (X ()) -> InputEvent -> X ()
