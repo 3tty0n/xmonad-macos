@@ -1386,5 +1386,20 @@ import Foundation
       }(), now: 2, onActiveSpace: nil)
     check(!gone.retained && !gone.actionable,
           "an ordered-out window leaves the snapshot after the screen grace")
+
+    check(isInputMethodApp(
+            bundlePath: "/Library/Input Methods/macSKK.app", info: nil),
+          "an app installed under Input Methods is an input method")
+    check(isInputMethodApp(
+            bundlePath: "/Applications/IME.app",
+            info: ["InputMethodConnectionName": "x_Connection"]),
+          "an Input Method Kit connection name marks an input method")
+    check(!isInputMethodApp(
+            bundlePath: "/Applications/Box.app", info: ["CFBundleIdentifier": "com.box"]),
+          "an ordinary accessory app is not an input method")
+
+    check(strayModifierKeys(0x80000 | 0x40000).map(\.code) == [58],
+          "a held Option is released for the chord; Control is not")
+    check(strayModifierKeys(0x40000).isEmpty, "Control alone needs no release")
   }
 }

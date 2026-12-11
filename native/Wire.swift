@@ -376,6 +376,15 @@ func accessoryAppIsManaged(bundle: String, hasOnScreenWindow: Bool, known: Bool)
   guard !bundle.isEmpty, !bundle.hasPrefix("com.apple.") else { return false }
   return hasOnScreenWindow || known
 }
+// An input method (macSKK, AquaSKK, Google Japanese Input) runs as an accessory
+// app, but its windows are transient text-input UI (candidate lists, mode
+// indicators) that must never be tiled, floated, focused or bordered. It is
+// recognised by where input methods are installed, or by the connection name
+// the Input Method Kit requires in its Info.plist.
+func isInputMethodApp(bundlePath: String?, info: [String: Any]?) -> Bool {
+  if let path = bundlePath, path.contains("/Input Methods/") { return true }
+  return info?["InputMethodConnectionName"] != nil
+}
 // Native tab groups expose every tab as an AXWindow at the container's frame.
 // Only the window carrying an AXTabGroup child is the visible container; its
 // siblings at the same frame are managed by the app. This returns the sibling
@@ -1153,4 +1162,21 @@ struct SessionFile: Codable {
 }
 func resizeFloor(_ minSize: (Int, Int)?) -> (Int, Int) {
   (max(1, minSize?.0 ?? 80), max(1, minSize?.1 ?? 60))
+}
+
+// Modifiers that turn a posted Control-N into a different chord when the
+// user still holds them (Option from Option-N), as CGEventFlags bits with the
+// key code that releases each. Control itself is part of the chord.
+struct StrayModifierKey: Equatable {
+  var code: UInt16
+  var flag: UInt64
+}
+let strayModifierKeyTable = [
+  StrayModifierKey(code: 58, flag: 0x80000),  // left Option, maskAlternate
+  StrayModifierKey(code: 55, flag: 0x100000),  // left Command, maskCommand
+  StrayModifierKey(code: 56, flag: 0x20000),  // left Shift, maskShift
+]
+let strayModifierMask: UInt64 = strayModifierKeyTable.reduce(0) { $0 | $1.flag }
+func strayModifierKeys(_ held: UInt64) -> [StrayModifierKey] {
+  strayModifierKeyTable.filter { held & $0.flag != 0 }
 }

@@ -24,6 +24,7 @@ private typealias CGSMainConnectionIDFn = @convention(c) () -> UInt32
 private typealias CGSCopyManagedDisplaySpacesFn = @convention(c) (UInt32) -> Unmanaged<CFArray>?
 private typealias CGSCopySpacesForWindowsFn =
   @convention(c) (UInt32, UInt32, CFArray) -> Unmanaged<CFArray>?
+private typealias SLSManagedDisplayIsAnimatingFn = @convention(c) (UInt32, CFString) -> Bool
 private typealias AXUIElementGetWindowFn =
   @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
 
@@ -43,6 +44,7 @@ final class NativeSpaceReader {
   private var copyDisplaySpacesFn: CGSCopyManagedDisplaySpacesFn?
   private var copySpacesForWindowsFn: CGSCopySpacesForWindowsFn?
   private var axGetWindowFn: AXUIElementGetWindowFn?
+  private var displayIsAnimatingFn: SLSManagedDisplayIsAnimatingFn?
   private var connectionID: UInt32 = 0
   private(set) var unavailableReason: String?
 
@@ -69,6 +71,7 @@ final class NativeSpaceReader {
     mainConnectionFn = symbol(handle, "CGSMainConnectionID")
     copyDisplaySpacesFn = symbol(handle, "CGSCopyManagedDisplaySpaces")
     copySpacesForWindowsFn = symbol(handle, "CGSCopySpacesForWindows")
+    displayIsAnimatingFn = symbol(handle, "SLSManagedDisplayIsAnimating")
     // _AXUIElementGetWindow lives in HIServices, already loaded because
     // ApplicationServices is linked. dlsym(RTLD_DEFAULT, ...) finds it.
     if let raw = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") {
@@ -136,6 +139,18 @@ final class NativeSpaceReader {
 
   func currentSpace(display: Int) -> UInt64? {
     displaySpaces()?.first(where: { $0.display == display })?.current
+  }
+
+  // True while the display is moving between Spaces. The WindowServer drops
+  // a Mission Control shortcut posted during that animation. False when the
+  // symbol is missing, so callers fall back to posting and verifying.
+  func isAnimating(display: Int) -> Bool {
+    guard let fn = displayIsAnimatingFn, connectionID != 0,
+      let uuid = CGDisplayCreateUUIDFromDisplayID(CGDirectDisplayID(display))?
+        .takeRetainedValue(),
+      let string = CFUUIDCreateString(kCFAllocatorDefault, uuid)
+    else { return false }
+    return fn(connectionID, string)
   }
 
   private func spaceID(_ value: Any?) -> UInt64? {

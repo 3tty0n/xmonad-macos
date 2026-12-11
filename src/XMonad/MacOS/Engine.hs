@@ -4,7 +4,7 @@
 module XMonad.MacOS.Engine
   ( xmonad, initialState, reconcile, floatObservedWindow, makePlan, rescreen
   , rescreenWith, checkpoint, restoreCheckpoint, handleEvent
-  , workspaceSummary, retentionGenerations, checkModes ) where
+  , workspaceSummary, retentionGenerations, checkModes, applyWorkspaceStyle ) where
 import XMonad.Core
 import XMonad.MacOS.Protocol
 import XMonad.MacOS.Spaces (normalSpaceIds, activeSpaceIds, displaySpacesByDisplay,
@@ -26,7 +26,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_, when, unless, guard)
 import Data.Time.Clock (UTCTime, getCurrentTime, addUTCTime)
 import System.IO
-import System.Environment (getArgs)
+import System.Environment (getArgs, lookupEnv)
 import GHC.Generics (Generic)
 
 initialState :: XConfig Layout -> [DisplayInfo] -> XState
@@ -302,6 +302,9 @@ adoptSnapshot snap c previous observed native world bindings tiling now = put ba
 -- pile every window onto one workspace. Which workspace each window is on, and
 -- which one the user is on, belongs to the user rather than to that world, so
 -- carry them across together with the layout each workspace had.
+-- The fresh world numbers its screens from scratch, so the main display's
+-- second workspace can sit on another display there: each display gets back
+-- the workspace it was showing, and focus stays on the display it was on.
 carryWorlds :: XState -> XState -> XState
 carryWorlds previous fresh = fresh {windowset = kept}
   where
@@ -309,7 +312,14 @@ carryWorlds previous fresh = fresh {windowset = kept}
     adopted = W.mapWorkspace adopt (windowset fresh)
     adopt ws = fromMaybe ws (M.lookup (W.tag ws) byTag)
     byTag = M.fromList [(W.tag w, w) | w <- W.workspaces prior]
-    viewed = W.view (W.currentTag prior) adopted
+    displayOf = displayID . W.screenDetail
+    shownBefore = M.fromList [(displayOf sc, W.tag (W.workspace sc)) | sc <- W.screens prior]
+    reshown = assignScreenTags
+      (M.restrictKeys shownBefore (S.fromList (map displayOf (W.screens adopted))))
+      adopted
+    viewed = case find ((== displayOf (W.current prior)) . displayOf) (W.screens reshown) of
+      Just sc -> W.view (W.tag (W.workspace sc)) reshown
+      Nothing -> W.view (W.currentTag prior) reshown
     kept = viewed {W.floating = M.filterWithKey (\w _ -> W.member w viewed)
                                              (W.floating prior)}
 
@@ -969,7 +979,8 @@ xmonad user = do
   -- config it was compiled from is one this build would reject.
   args <- getArgs
   handleCommand args
-  let c = user {layoutHook = Layout (layoutHook user)}
+  style <- lookupEnv "XMONAD_MAC_WORKSPACES"
+  let c = applyWorkspaceStyle style (user {layoutHook = Layout (layoutHook user)})
       conf = XConf c
       keymap = keys c c
   either (ioError . userError) pure (checkModes c >> checkWorkspaces c)
@@ -978,6 +989,17 @@ xmonad user = do
     (_,initial) <- runX conf (initialState c [])
       (unless ("--no-startup" `elem` args) $ catchX (startupHook c) (pure ()))
     loop conf keymap initial
+
+-- The workspace style picked in the helper's menu overrides xmonad.hs:
+-- "virtual" is XMonadMac's own workspaces, "native" binds them to macOS
+-- Spaces (keeping fullSpaces when the config asks for its backend). The
+-- override clears the options that cannot be combined with the chosen style.
+applyWorkspaceStyle :: Maybe String -> XConfig l -> XConfig l
+applyWorkspaceStyle style c = case style of
+  Just "virtual" -> c {nativeSpaces = False, fullSpaces = False, tilingOnly = False}
+  Just "native" -> c {nativeSpaces = not (fullSpaces c), tilingOnly = False
+                     , parkOnlyHides = False}
+  _ -> c
 
 -- Workspace tags name things the user types and the helper displays, so they
 -- have to exist and be distinguishable.

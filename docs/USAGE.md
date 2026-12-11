@@ -93,6 +93,13 @@ mapping with native Mission Control Spaces:
 main = xmonad $ def { nativeSpaces = True }
 ```
 
+The menu bar's **Workspaces** submenu picks the style without editing the
+config: *Virtual workspaces (XMonadMac)*, *macOS Spaces*, or *As in
+xmonad.hs*. The choice overrides `nativeSpaces` (and clears `tilingOnly`, or
+`fullSpaces` for the virtual style), survives relaunches, and takes effect at
+once: the session pauses, which restores every window XMonadMac hid, and
+resumes on the chosen style.
+
 The helper reads each display's Spaces and each window's Space read-only and
 reports them with the snapshot. Spaces are numbered like Mission Control's
 Desktops: the main display's Spaces are workspaces 1..n in Mission Control

@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module SpaceTests (runSpaceTests) where
 import XMonad
-import XMonad.MacOS.Engine (initialState, makePlan, reconcile, checkpoint, restoreCheckpoint)
+import XMonad.MacOS.Engine (initialState, makePlan, reconcile, checkpoint, restoreCheckpoint, applyWorkspaceStyle, checkModes)
 import XMonad.MacOS.Protocol (InputEvent(..), Plan(..), Snapshot(..), SpaceSwitch(..), Placement(..))
 import XMonad.MacOS.Spaces
 import XMonad.Layout.Minimize (minimize, MinimizeMsg(..))
@@ -242,6 +242,42 @@ runSpaceTests = do
   check "the plan keeps both displays' active-Space windows"
     (sort (map (\(Placement w _) -> w) (planFrames p5)) == [2,3])
   check "a two-display Space switch hides nothing" (planHide p5 == [])
+
+  -- The menu's workspace style overrides xmonad.hs and never produces a
+  -- combination checkModes rejects.
+  let tiled = cfg {nativeSpaces = False, tilingOnly = True}
+      native' = applyWorkspaceStyle (Just "native") tiled
+      virtual' = applyWorkspaceStyle (Just "virtual") cfg
+  check "the macOS Spaces style turns nativeSpaces on"
+    (nativeSpaces native' && not (tilingOnly native') && checkModes native' == Right ())
+  check "the virtual style turns native Spaces off"
+    (not (nativeSpaces virtual') && not (fullSpaces virtual'))
+  check "no style keeps xmonad.hs"
+    (nativeSpaces (applyWorkspaceStyle Nothing cfg))
+
+  -- A native Space change bumps the epoch and rebuilds the screens from
+  -- scratch, which put workspace 2 on the second display. Going to the main
+  -- display's second Space must leave focus on the main display.
+  let cfgM = cfg {workspaces = ["1","2","3","4"]}
+      confM = XConf cfgM
+      mainD = DisplayInfo 2 screen
+      subD = DisplayInfo 1 screen2
+      snM g ep cur = Snapshot g ep [mainD, subD]
+        [wiAt 2 (Rectangle 0 0 600 800) 1 (Just 1540)
+        ,wiAt 2 (Rectangle 600 0 600 800) 2 (Just 1540)]
+        (Just 1) Nothing True
+        (Just [DisplaySpaces 2 cur [SpaceInfo 1540 0, SpaceInfo 1542 0, SpaceInfo 1647 0],
+               DisplaySpaces 1 1633 [SpaceInfo 1633 0]])
+  (_, m0) <- runX confM (initialState cfgM [mainD, subD]) (reconcile (snM 1 1 1540))
+  (pm1, m1) <- runX confM m0 (windows (W.greedyView "2") >> makePlan)
+  check "M-2 asks the main display for its second Space"
+    (planActivateSpace pm1 == Just (SpaceSwitch 2 1542))
+  (_, m2) <- runX confM m1 (reconcile (snM 2 2 1542))
+  pm2 <- planOf m2
+  check "the main display's second Space keeps focus on the main display"
+    (W.currentTag (windowset m2) == "2"
+      && map (W.tag . W.workspace) (W.visible (windowset m2)) == ["4"]
+      && planScreen pm2 == 2)
 
   -- Adding a window to a workspace that is not the current one must keep
   -- the windows already above its focused window.

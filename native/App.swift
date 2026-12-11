@@ -60,6 +60,11 @@ func descriptors(keeping known: Set<pid_t> = []) -> [AppDescriptor] {
       // Center, authorization prompts); they are not tiling clients. An
       // anonymous agent has no bundle to identify its window either.
       guard !bundle.isEmpty, !bundle.hasPrefix("com.apple.") else { return nil }
+      guard
+        !isInputMethodApp(
+          bundlePath: app.bundleURL?.path,
+          info: app.bundleURL.flatMap { Bundle(url: $0)?.infoDictionary })
+      else { return nil }
       let isKnown = known.contains(pid)
       guard
         accessoryAppIsManaged(
@@ -101,6 +106,9 @@ func displayInfo() -> [DisplayInfo] {
     }, primaryID: primaryID)
 }
 let suppressDefaultsKey = "SuppressSystemShortcuts"
+// The workspace style picked in the menu: "virtual" or "native", absent to
+// follow xmonad.hs. The engine reads it from XMONAD_MAC_WORKSPACES.
+let workspaceStyleDefaultsKey = "WorkspaceStyle"
 let logKeysDefaultsKey = "LogKeyEvents"
 let pruneLogsDefaultsKey = "DeleteOldLogs"
 func acquireLock() throws -> Int32 {
@@ -262,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var unshown: Set<UInt64> = []
   private var dumpNext = false
   private var suppressShortcuts = UserDefaults.standard.bool(forKey: suppressDefaultsKey)
+  private var workspaceStyleItems: [(style: String?, item: NSMenuItem)] = []
   private var logDiagnostics = UserDefaults.standard.bool(forKey: logKeysDefaultsKey)
   private var lastPlanLog: String?
   // Opt-in read-only native Mission Control Spaces (docs/SPACES.md Option A).
@@ -278,12 +287,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var lastSpaces: [NativeSpaceDisplay] = []
   // A synthetic Control-1..9 that is in flight or being verified. A request
   // for the same target is ignored while one is pending; a different target
-  // supersedes it, so rapid Option-1/Option-2 taps follow the latest intent.
+  // retargets it, so rapid Option-1/Option-2 taps follow the latest intent.
   private struct PendingSwitch {
     var target: SpaceSwitch
     var token: UUID
     var requestedAt: Date
     var postedAt: Date?
+    var posts = 0
   }
   private var pendingSwitch: PendingSwitch?
   // Key presses during a native Space change: the world is invalid until the
@@ -502,6 +512,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     menu.addItem(pauseItem)
     menu.addItem(item("Recompile xmonad.hs", #selector(recompileConfig)))
     menu.addItem(item("Open xmonad.hs", #selector(openConfig)))
+    workspaceStyleItems = [
+      (nil, item("As in xmonad.hs", #selector(pickWorkspaceStyle(_:)))),
+      ("virtual", item("Virtual workspaces (XMonadMac)", #selector(pickWorkspaceStyle(_:)))),
+      ("native", item("macOS Spaces", #selector(pickWorkspaceStyle(_:)))),
+    ]
+    markWorkspaceStyle()
+    menu.addItem(submenu("Workspaces", workspaceStyleItems.map(\.item)))
     menu.addItem(NSMenuItem.separator())
     suppressItem = item("Disable macOS window shortcuts", #selector(toggleSuppressShortcuts))
     suppressItem.state = suppressShortcuts ? .on : .off
@@ -681,7 +698,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     p.standardInput = toEngine
     p.standardOutput = fromEngine
     p.standardError = engineLog
-    p.environment = engineEnvironment()
+    var env = engineEnvironment()
+    if let style = UserDefaults.standard.string(forKey: workspaceStyleDefaultsKey) {
+      env["XMONAD_MAC_WORKSPACES"] = style
+    }
+    p.environment = env
     p.terminationHandler = { [weak self] proc in
       DispatchQueue.main.async {
         guard let self = self, self.runToken == token, self.running, !self.quitting else { return }
@@ -1406,10 +1427,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
   }
   // Read-only CGS cannot select a Space, so forward the request as the
-  // user's own Mission Control shortcut. The chord is posted at once from a
-  // private event source with explicit flags, so holding Option while
-  // tapping 1/2/3 does not delay or contaminate it. A failed chord is
-  // retried once after the physical modifiers clear.
+  // user's own Mission Control shortcut (see driveSwitch).
   private func requestSpaceSwitch(_ target: SpaceSwitch) {
     guard !dryRun, nativeSpacesActive else { return }
     if fullSpaces {
@@ -1430,118 +1448,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
       return
     }
-    if let pending = pendingSwitch {
-      if pending.target.space == target.space { return }
-      // The latest binding wins; the older chord's verification is moot.
-      pendingSwitch = nil
-    }
-    let displays = lastSpaces.isEmpty
-      ? orderNativeSpaces(
-        NativeSpaceReader.shared.displaySpaces() ?? [], displays: displayInfo())
-      : lastSpaces
-    guard displays.contains(where: { $0.display == target.display }) else {
-      logMessage("Native Space switch: display \(target.display) is no longer known")
-      return
-    }
-    guard let index = nativeSpaceSwitchIndex(target: target.space, displays: displays) else {
-      logMessage("Native Space switch: no Mission Control shortcut for Space \(target.space)")
-      return
-    }
     if NativeSpaceReader.shared.currentSpace(display: target.display) == target.space {
+      return
+    }
+    if var pending = pendingSwitch {
+      if pending.target.space == target.space { return }
+      // The latest binding wins; the loop already running posts it.
+      pending.target = target
+      pending.requestedAt = Date()
+      pending.postedAt = nil
+      pending.posts = 0
+      pendingSwitch = pending
       return
     }
     let token = UUID()
-    pendingSwitch = PendingSwitch(
-      target: target, token: token, requestedAt: Date(), postedAt: nil)
-    logMessage(
-      "Native Space switch: display \(target.display) Space \(target.space) via Control-\(index)")
-    postSwitchChord(target, index: index, token: token, attempt: 0)
+    pendingSwitch = PendingSwitch(target: target, token: token, requestedAt: Date())
+    driveSwitch(token: token)
   }
-  // The chord is a real Control key transition plus the digit, posted from a
-  // private source with explicit flags: the WindowServer keeps the posted
-  // event's flags even while physical modifiers are held.
-  private func postSwitchChord(
-    _ target: SpaceSwitch, index: Int, token: UUID, attempt: Int
-  ) {
-    guard running, !dryRun, pendingSwitch?.token == token else { return }
-    if NativeSpaceReader.shared.currentSpace(display: target.display) == target.space {
-      finishSwitch(target, token: token, reached: true, attempt: attempt)
+  // The WindowServer drops a Mission Control shortcut posted while a display
+  // is still animating between Spaces, which is what made a quick Option-N
+  // after another switch wait for the engine's next request. So: wait out the
+  // animation, post, and re-post when the Space did not change. Control-N
+  // names an absolute Desktop, so a repeated post cannot overshoot. The chord
+  // is posted from a private source with explicit flags, so a held Option
+  // does not contaminate it.
+  private func driveSwitch(token: UUID) {
+    let budget: TimeInterval = 3
+    let repostAfter: TimeInterval = 0.4
+    let maxPosts = 4
+    guard running, !dryRun, let pending = pendingSwitch, pending.token == token else { return }
+    let target = pending.target
+    let reader = NativeSpaceReader.shared
+    let now = Date()
+    if reader.currentSpace(display: target.display) == target.space {
+      finishSwitch(token: token, reached: true)
       return
     }
-    postControlNumber(index)
-    let postedAt = Date()
-    if var pending = pendingSwitch, pending.token == token {
-      pending.postedAt = postedAt
-      pendingSwitch = pending
-      if logDiagnostics, attempt > 0 {
+    if now.timeIntervalSince(pending.requestedAt) > budget || pending.posts >= maxPosts,
+      pending.postedAt.map({ now.timeIntervalSince($0) > repostAfter }) ?? true
+    {
+      finishSwitch(token: token, reached: false)
+      return
+    }
+    let due = pending.postedAt.map { now.timeIntervalSince($0) >= repostAfter } ?? true
+    if due, !reader.isAnimating(display: target.display) {
+      let displays = lastSpaces.isEmpty
+        ? orderNativeSpaces(reader.displaySpaces() ?? [], displays: displayInfo())
+        : lastSpaces
+      guard displays.contains(where: { $0.display == target.display }) else {
+        logMessage("Native Space switch: display \(target.display) is no longer known")
+        pendingSwitch = nil
+        return
+      }
+      guard let index = nativeSpaceSwitchIndex(target: target.space, displays: displays) else {
+        logMessage("Native Space switch: no Mission Control shortcut for Space \(target.space)")
+        pendingSwitch = nil
+        return
+      }
+      let held = postControlNumber(index)
+      var posted = pending
+      posted.postedAt = now
+      posted.posts += 1
+      pendingSwitch = posted
+      if logDiagnostics || posted.posts == 1 {
         logMessage(
-          "Native Space switch retried +"
-            + String(Int(postedAt.timeIntervalSince(pending.requestedAt) * 1000))
-            + "ms after the request")
+          "Native Space switch: display \(target.display) Space \(target.space) via Control-\(index)"
+            + (posted.posts > 1
+              ? " (post \(posted.posts), +"
+                + String(Int(now.timeIntervalSince(pending.requestedAt) * 1000)) + "ms)"
+              : "")
+            + (logDiagnostics
+              ? " held=" + String(held.rawValue & strayModifierMask, radix: 16)
+              : ""))
       }
     }
-    verifySwitch(target, token: token, attempt: attempt)
-  }
-  // Poll the WindowServer instead of sleeping: a successful switch usually
-  // lands within ~0.2s, so the confirmation (and any retry) never waits the
-  // full budget.
-  private func verifySwitch(
-    _ target: SpaceSwitch, token: UUID, attempt: Int
-  ) {
-    let deadline = Date().addingTimeInterval(0.6)
-    func poll() {
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
-        guard let self = self, self.running, self.pendingSwitch?.token == token else { return }
-        if NativeSpaceReader.shared.currentSpace(display: target.display) == target.space {
-          self.finishSwitch(target, token: token, reached: true, attempt: attempt)
-          return
-        }
-        if Date() < deadline {
-          poll()
-          return
-        }
-        self.retrySwitchOnClear(target, token: token, attempt: attempt)
-      }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+      self?.driveSwitch(token: token)
     }
-    poll()
   }
-  // One bounded fallback: if the chord did not take effect and the user was
-  // still holding the binding modifier, post again once the modifiers clear.
-  private func retrySwitchOnClear(
-    _ target: SpaceSwitch, token: UUID, attempt: Int
-  ) {
-    guard running, !dryRun, pendingSwitch?.token == token, attempt == 0 else {
-      finishSwitch(target, token: token, reached: false, attempt: attempt)
-      return
-    }
-    let deadline = Date().addingTimeInterval(1.2)
-    func wait() {
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-        guard let self = self, self.running, self.pendingSwitch?.token == token else { return }
-        if NativeSpaceReader.shared.currentSpace(display: target.display) == target.space {
-          self.finishSwitch(target, token: token, reached: true, attempt: attempt)
-          return
-        }
-        if modifiersAreClear(self.keyboard.currentModifiers()) {
-          guard self.lastSpaces.contains(where: { $0.display == target.display }),
-            let index = nativeSpaceSwitchIndex(target: target.space, displays: self.lastSpaces)
-          else {
-            self.finishSwitch(target, token: token, reached: false, attempt: attempt)
-            return
-          }
-          self.postSwitchChord(target, index: index, token: token, attempt: attempt + 1)
-          return
-        }
-        if Date() < deadline {
-          wait()
-          return
-        }
-        self.finishSwitch(target, token: token, reached: false, attempt: attempt)
-      }
-    }
-    wait()
-  }
-  private func finishSwitch(_ target: SpaceSwitch, token: UUID, reached: Bool, attempt: Int) {
+  private func finishSwitch(token: UUID, reached: Bool) {
     guard let pending = pendingSwitch, pending.token == token else { return }
     pendingSwitch = nil
     if reached {
@@ -1551,7 +1536,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             + String(Int(posted.timeIntervalSince(pending.requestedAt) * 1000))
             + "ms change +"
             + String(Int(Date().timeIntervalSince(posted) * 1000)) + "ms"
-            + (attempt > 0 ? " retry \(attempt)" : ""))
+            + (pending.posts > 1 ? " after \(pending.posts) posts" : ""))
       }
       return
     }
@@ -1669,14 +1654,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
     }
   }
-  private func postControlNumber(_ number: Int) {
+  // Returns the physical modifiers that were held when the chord was posted.
+  @discardableResult
+  private func postControlNumber(_ number: Int) -> CGEventFlags {
     guard (1...9).contains(number),
       let ascii = Character(String(number)).asciiValue,
       let code = keyCodeForSym[Int(ascii)]
-    else { return }
-    // A private source keeps the hardware modifier state out of the event;
-    // the physical chord is posted as well in case a system handler wants a
-    // real Control transition rather than only the event flags.
+    else { return [] }
+    // The WindowServer matches a Mission Control shortcut against the
+    // system-wide modifier state, not the posted event's flags: with Option
+    // still held from Option-N it sees Control-Option-N and ignores the
+    // chord until Option is released. Stray modifiers are released for the
+    // chord and pressed again right after, so the physical keys still read
+    // as held for the user's next tap.
+    let held = CGEventSource.flagsState(.hidSystemState)
+    let stray = strayModifierKeys(held.rawValue)
     let source = CGEventSource(stateID: .privateState)
     func post(_ virtualKey: CGKeyCode, down: Bool, flags: CGEventFlags) {
       guard let event = CGEvent(
@@ -1685,10 +1677,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       event.flags = flags
       event.post(tap: .cghidEventTap)
     }
+    func modifier(_ virtualKey: CGKeyCode, flags: CGEventFlags) {
+      guard let event = CGEvent(
+        keyboardEventSource: source, virtualKey: virtualKey, keyDown: true)
+      else { return }
+      event.type = .flagsChanged
+      event.flags = flags
+      event.post(tap: .cghidEventTap)
+    }
+    var remaining = held.rawValue & strayModifierMask
+    for key in stray {
+      remaining &= ~key.flag
+      modifier(CGKeyCode(key.code), flags: CGEventFlags(rawValue: remaining))
+    }
     post(59, down: true, flags: .maskControl)  // left Control
     post(code, down: true, flags: .maskControl)
     post(code, down: false, flags: .maskControl)
     post(59, down: false, flags: [])
+    var restored: UInt64 = 0
+    for key in stray.reversed() {
+      restored |= key.flag
+      modifier(CGKeyCode(key.code), flags: CGEventFlags(rawValue: restored))
+    }
+    return held
   }
   private func pause(reason: String) {
     sleepPaused = false
@@ -1736,6 +1747,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     UserDefaults.standard.set(logDiagnostics, forKey: logKeysDefaultsKey)
     logKeysItem?.state = logDiagnostics ? .on : .off
     updateKeyState()
+  }
+  private func markWorkspaceStyle() {
+    let current = UserDefaults.standard.string(forKey: workspaceStyleDefaultsKey)
+    for (style, item) in workspaceStyleItems { item.state = style == current ? .on : .off }
+  }
+  // A different style hides windows differently, so the session is paused
+  // (which restores every window XMonadMac hid) and resumed on a new engine.
+  @objc private func pickWorkspaceStyle(_ sender: NSMenuItem) {
+    guard let picked = workspaceStyleItems.first(where: { $0.item === sender }) else { return }
+    let defaults = UserDefaults.standard
+    guard picked.style != defaults.string(forKey: workspaceStyleDefaultsKey) else { return }
+    if let style = picked.style {
+      defaults.set(style, forKey: workspaceStyleDefaultsKey)
+    } else {
+      defaults.removeObject(forKey: workspaceStyleDefaultsKey)
+    }
+    markWorkspaceStyle()
+    logMessage("Workspace style: \(picked.style ?? "as in xmonad.hs")")
+    guard running else { return }
+    pause(reason: "Switching workspace style; restoring owned windows")
+    resume()
   }
   @objc private func toggleSuppressShortcuts() {
     suppressShortcuts = !suppressShortcuts
