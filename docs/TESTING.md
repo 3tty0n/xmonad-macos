@@ -27,17 +27,33 @@ passes it) because it creates and closes fixture windows. The fixture supports:
 - ordinary, duplicate-title, min/max-size and fixed-size windows;
 - delayed minimize and explicit unminimize;
 - an accessory (`LSUIElement`) mode;
-- `hang N` to block its main thread while other apps must keep working.
+- `hang N` to block its main thread while other apps must keep working;
+- `move-to-screen N` placement, and a state file reporting every screen's
+  frame, scale factor and main display.
 
 The driver compares AppKit's actual `topLeftFrame` and `isMiniaturized` state
 with the helper's `xmonad dump` snapshot. It covers membership, focus, close,
 user-minimize ownership, duplicate titles, native tab groups, delayed minimize,
 a hung app not starving a responsive one, and the accessory fixed-size floating
-path. It does not replace the manual matrix below for native Spaces, display
-hotplug or mixed Retina.
+path. With two or more displays it also places the fixture window on each
+screen and checks the helper's `onDisplay` association and top-left frame
+conversion there, plus a window straddling two adjacent displays (the largest
+overlap decides); on a single-display machine that check reports itself
+skipped. It does not replace the manual matrix below for native Spaces,
+display hotplug or mixed Retina.
 
 ## Recorded results
 
+- 2026-12-11: the ax-test harness grew a multi-display check (per-screen
+  placement via the fixture's new `move-to-screen`, `onDisplay` association
+  and frame conversion on each display, and a straddling-window overlap rule
+  mirroring `bestDisplay`); the fixture state now reports the screen
+  arrangement and per-window screen index/scale. The fixture and driver build;
+  the check itself has **not** been run — this machine currently has a single
+  display attached (LS27D70xE, 4K, 1x, main), so it would report itself
+  skipped. The mixed-display float-drag validation pass remains outstanding
+  until a second display (mixed scaling preferred) is attached and `make
+  ax-test` is run.
 - 2026-12-10: display ordering now follows the physical arrangement (main
   display first, then left to right, top to bottom) instead of the window
   server's display-id order. `make check` passed: 515 portable Swift checks
@@ -224,6 +240,7 @@ display and Stage Manager off. TCC permission requires interactive consent.
 | `M-j` / `M-k` | Focus moves without being stolen back |
 | `M-Space` to Full | All windows remain unminimized; focused window fills screen |
 | `M` + left/right drag | Floats and moves/resizes without snap-back |
+| Float drag across displays with mixed scaling | The window follows the pointer, joins the workspace of the display it lands on, and keeps the right geometry on both displays (needs two displays; `make ax-test` covers association automatically) |
 | Save panel / Settings | Floats; newly focused Settings stays in front |
 | Box Drive integration panel | Floats with a border; a newly shown one comes to the front and keeps keyboard focus |
 | Right-click / Chrome extension popup | Stays open; hover resumes after dismissal |

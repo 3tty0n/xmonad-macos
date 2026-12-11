@@ -4,7 +4,8 @@
 This drives the test-only AXFixture app and compares what the fixture's AppKit
 windows actually are with the helper's diagnostic snapshot. It never edits
 window titles or frames of other applications, but it does create and close
-fixture windows, so it requires --allow-desktop.
+fixture windows, so it requires --allow-desktop. The multi-display check needs
+at least two displays and reports itself skipped on a single-display machine.
 
 Usage:
   python3 tests/ax_harness.py --allow-desktop [--fixture PATH]
@@ -106,6 +107,76 @@ def frame_close(actual, expected, tolerance=16):
     return all(
         abs(actual.get(key, 0) - expected.get(key, 0)) <= tolerance
         for key in ("x", "y", "width", "height"))
+
+
+def rect_overlap(rect, usable):
+    width = min(rect["x"] + rect["width"], usable["x"] + usable["width"]) \
+        - max(rect["x"], usable["x"])
+    height = min(rect["y"] + rect["height"], usable["y"] + usable["height"]) \
+        - max(rect["y"], usable["y"])
+    return max(0.0, width) * max(0.0, height)
+
+
+def rect_center(rect):
+    return (rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
+
+
+def best_display(rect, displays):
+    """Mirror the helper's bestDisplay: largest usable overlap, then the
+    closest center when the areas tie."""
+    best, area, distance = displays[0], -1.0, float("inf")
+    rx, ry = rect_center(rect)
+    for d in displays:
+        overlap = rect_overlap(rect, d["usable"])
+        ux, uy = rect_center(d["usable"])
+        dist = (rx - ux) ** 2 + (ry - uy) ** 2
+        if overlap > area or (overlap == area and dist < distance):
+            best, area, distance = d, overlap, dist
+    return best
+
+
+def fixture_screen_top_left(screen, primary_top):
+    """A fixture screen's visible frame in the helper's top-left coordinates,
+    using the same primary-maxY top edge the helper and AX use."""
+    vf = screen["visibleFrame"]
+    return {
+        "x": vf["x"],
+        "y": primary_top - (vf["y"] + vf["height"]),
+        "width": vf["width"],
+        "height": vf["height"],
+    }
+
+
+def match_screens(state, helper_screens, tolerance=2.0):
+    """Pair each fixture screen with the helper DisplayInfo whose usable rect
+    it converts to. Returns [(screen index, display, scale)]."""
+    matched = []
+    for screen in state.get("screens", []):
+        usable = fixture_screen_top_left(screen, state["primaryTop"])
+        for d in helper_screens:
+            if all(abs(usable[k] - d["usable"][k]) <= tolerance for k in usable):
+                matched.append((screen["index"], d, screen["scale"]))
+                break
+    return matched
+
+
+def adjacent_pair(displays):
+    """Return (a, b) whose usable rects share an edge with >100pt of overlap
+    along that edge (b right of a, or b below a), else None."""
+    for a in displays:
+        for b in displays:
+            if a["display"] == b["display"]:
+                continue
+            ra, rb = a["usable"], b["usable"]
+            y_span = min(ra["y"] + ra["height"], rb["y"] + rb["height"]) \
+                - max(ra["y"], rb["y"])
+            if abs(ra["x"] + ra["width"] - rb["x"]) <= 2 and y_span > 100:
+                return a, b
+            x_span = min(ra["x"] + ra["width"], rb["x"] + rb["width"]) \
+                - max(ra["x"], rb["x"])
+            if abs(ra["y"] + ra["height"] - rb["y"]) <= 2 and x_span > 100:
+                return a, b
+    return None
 
 
 class Fixture:
@@ -320,6 +391,78 @@ def test_accessory_fixed(fixture, directory):
         app.quit()
 
 
+def test_mixed_displays(fixture, directory):
+    """Placement and display association across several displays. Returns a
+    note string, or a 'skipped (...)' note when the run cannot cover it."""
+    prefix = "AXFixture-multiscreen"
+    state = directory / "multiscreen.json"
+    app = launch(fixture, state, "--windows", "1", "--title-prefix", prefix)
+    try:
+        pid = app.state()["pid"]
+        title = f"{prefix} 1"
+        snapshot = wait_for(lambda s: len(windows_of(s, pid)) == 1,
+                            "the fixture window for the mixed-display check")
+        helper_screens = snapshot.get("screens", [])
+        if len(helper_screens) < 2:
+            return "skipped (single display)"
+        matched = match_screens(app.state(), helper_screens)
+        if len(matched) < 2:
+            return (f"skipped ({len(matched)} of {len(helper_screens)} "
+                    "screens matched a helper display)")
+        window_id = app.state()["windows"][0]["id"]
+        scales = sorted({scale for _, _, scale in matched})
+        # Each screen: place the window there, then the helper must associate
+        # it with that display and report the same top-left frame AppKit has.
+        for index, display, _ in matched:
+            app.send(f"move-to-screen {window_id} {index}")
+            placed = [w for w in app.state()["windows"] if w["id"] == window_id][0]
+            check(placed["screen"] == index,
+                  "the fixture window did not land on the chosen screen", placed)
+            wait_for(
+                lambda s: (by_title(s, pid, title) or {}).get("onDisplay")
+                == display["display"],
+                f"the helper to associate the window with display {display['display']}")
+            snapshot = dump_snapshot()
+            window = by_title(snapshot, pid, title)
+            check(frame_close(window.get("frame"), placed["topLeftFrame"]),
+                  "the snapshot frame disagrees with AppKit on another screen",
+                  {"observed": window.get("frame"),
+                   "expected": placed["topLeftFrame"]})
+        # A window straddling two adjacent displays belongs to the one it
+        # overlaps more, mirroring bestDisplay's overlap rule.
+        note = f"covered {len(matched)} displays, scales {scales}"
+        pair = adjacent_pair([d for _, d, _ in matched])
+        if pair:
+            a, b = pair
+            ra, rb = a["usable"], b["usable"]
+            width, height = 400, 300
+            if abs(ra["x"] + ra["width"] - rb["x"]) <= 2:
+                x = rb["x"] - width / 4
+                y = (max(ra["y"], rb["y"])
+                     + min(ra["y"] + ra["height"], rb["y"] + rb["height"])) / 2 \
+                    - height / 2
+            else:
+                y = rb["y"] - height / 4
+                x = (max(ra["x"], rb["x"])
+                     + min(ra["x"] + ra["width"], rb["x"] + rb["width"])) / 2 \
+                    - width / 2
+            rect = {"x": x, "y": y, "width": width, "height": height}
+            expected = best_display(rect, [d for _, d, _ in matched])
+            appkit_y = app.state()["primaryTop"] - (rect["y"] + rect["height"])
+            app.send(
+                f"move {window_id} {rect['x']:.2f} {appkit_y:.2f} "
+                f"{width} {height}")
+            wait_for(
+                lambda s: (by_title(s, pid, title) or {}).get("onDisplay")
+                == expected["display"],
+                f"a straddling window to associate with display "
+                f"{expected['display']} (largest overlap)")
+            note += ", straddle covered"
+        return note
+    finally:
+        app.quit()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixture", default=str(
@@ -344,8 +487,10 @@ def main():
         test_native_tabs(args.fixture, directory)
         test_hung_app_does_not_starve(args.fixture, directory)
         test_accessory_fixed(args.fixture, directory)
+        mixed = test_mixed_displays(args.fixture, directory)
         print("PASS: native AX fixture (membership/focus/close/minimize/"
-              "duplicate titles/native tabs/hung app/accessory fixed-size float)")
+              "duplicate titles/native tabs/hung app/accessory fixed-size float"
+              f"/multi-display: {mixed})")
     finally:
         subprocess.run(["pkill", "-x", "AXFixture"], capture_output=True)
         shutil.rmtree(directory, ignore_errors=True)

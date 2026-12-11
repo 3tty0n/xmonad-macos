@@ -5,7 +5,9 @@
 // minimize behavior and an intentionally unresponsive main thread. Commands
 // arrive on stdin; the current window state is written to --state as JSON so a
 // test driver can compare actual AppKit geometry with the helper's snapshot
-// without needing its own Accessibility permission.
+// without needing its own Accessibility permission. The state also reports the
+// screen arrangement (frames, scale factors, main display), and `move-to-screen`
+// places a window on a chosen screen for the mixed-display checks.
 import AppKit
 import Foundation
 
@@ -26,6 +28,18 @@ struct FixtureWindowState: Codable {
   var visible: Bool
   var key: Bool
   var fixed: Bool
+  // Index into NSScreen.screens of the screen hosting the window, and that
+  // screen's backing scale factor, so a driver can tell mixed scaling apart.
+  var screen: Int
+  var scale: Double
+}
+
+struct FixtureScreen: Codable {
+  var index: Int
+  var frame: FixtureRect
+  var visibleFrame: FixtureRect
+  var scale: Double
+  var primary: Bool
 }
 
 struct FixtureState: Codable {
@@ -33,6 +47,10 @@ struct FixtureState: Codable {
   var accessory: Bool
   var hung: Bool
   var updated: Double
+  // maxY of the main display in AppKit global coordinates; the helper and the
+  // topLeftFrame conversion below use it as the top edge.
+  var primaryTop: Double
+  var screens: [FixtureScreen]
   var windows: [FixtureWindowState]
 }
 
@@ -172,6 +190,21 @@ final class FixtureApp: NSObject, NSApplicationDelegate {
     writeState()
   }
 
+  // Center the window in a screen's visible frame, clamping its size so it
+  // fits; used by the mixed-display checks to place a window on a chosen
+  // screen without hard-coding arrangement coordinates.
+  private func moveToScreen(_ id: Int, _ index: Int) {
+    let screens = NSScreen.screens
+    guard screens.indices.contains(index), let window = windows[id] else { return }
+    let visible = screens[index].visibleFrame
+    var size = window.frame.size
+    size.width = min(size.width, visible.width)
+    size.height = min(size.height, visible.height)
+    let origin = NSPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
+    window.setFrame(NSRect(origin: origin, size: size), display: true)
+    writeState()
+  }
+
   private func hang(_ milliseconds: Int) {
     hung = true
     writeState()
@@ -180,9 +213,33 @@ final class FixtureApp: NSObject, NSApplicationDelegate {
     writeState()
   }
 
+  // The main display is the one whose CG display id matches, the same way
+  // the helper picks it; NSScreen.screens order is not a guarantee.
+  private func screenList() -> [(index: Int, screen: NSScreen, primary: Bool)] {
+    let primaryID = Int(CGMainDisplayID())
+    return NSScreen.screens.enumerated().map { index, screen in
+      let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
+        .intValue
+      return (index, screen, id == primaryID)
+    }
+  }
+
   private func writeState() {
-    guard let primary = NSScreen.screens.first else { return }
-    let primaryHeight = primary.frame.height
+    let listed = screenList()
+    guard !listed.isEmpty else { return }
+    let primary = listed.first(where: { $0.primary })?.screen ?? listed[0].screen
+    let primaryHeight = primary.frame.maxY
+    func rect(_ r: NSRect) -> FixtureRect {
+      FixtureRect(
+        x: Double(r.origin.x), y: Double(r.origin.y),
+        width: Double(r.width), height: Double(r.height))
+    }
+    let screens = listed.map { entry in
+      FixtureScreen(
+        index: entry.index, frame: rect(entry.screen.frame),
+        visibleFrame: rect(entry.screen.visibleFrame),
+        scale: Double(entry.screen.backingScaleFactor), primary: entry.primary)
+    }
     let states = windows.keys.sorted().compactMap { id -> FixtureWindowState? in
       guard let window = windows[id] else { return nil }
       let f = window.frame
@@ -190,6 +247,8 @@ final class FixtureApp: NSObject, NSApplicationDelegate {
         x: Double(f.origin.x),
         y: Double(primaryHeight - (f.origin.y + f.height)),
         width: Double(f.width), height: Double(f.height))
+      let host = listed.first(where: { $0.screen === window.screen })
+        ?? listed.first(where: { $0.screen.frame.contains(f) }) ?? listed[0]
       return FixtureWindowState(
         id: id,
         title: window.title,
@@ -200,12 +259,15 @@ final class FixtureApp: NSObject, NSApplicationDelegate {
         minimized: window.isMiniaturized,
         visible: window.isVisible,
         key: window.isKeyWindow,
-        fixed: window.minSize == window.maxSize)
+        fixed: window.minSize == window.maxSize,
+        screen: host.index,
+        scale: Double(host.screen.backingScaleFactor))
     }
     let state = FixtureState(
       pid: ProcessInfo.processInfo.processIdentifier,
       accessory: accessory, hung: hung,
-      updated: Date().timeIntervalSince1970, windows: states)
+      updated: Date().timeIntervalSince1970,
+      primaryTop: Double(primaryHeight), screens: screens, windows: states)
     do {
       let data = try JSONEncoder().encode(state)
       let url = URL(fileURLWithPath: statePath)
@@ -262,6 +324,11 @@ final class FixtureApp: NSObject, NSApplicationDelegate {
     case "move":
       let rest = Array(parts.dropFirst())
       if let id = rest.first.flatMap({ Int($0) }) { moveWindow(id, Array(rest.dropFirst())) }
+    case "move-to-screen":
+      let rest = Array(parts.dropFirst())
+      if rest.count == 2, let id = Int(rest[0]), let index = Int(rest[1]) {
+        moveToScreen(id, index)
+      }
     case "hang":
       let ms = parts.dropFirst().first.flatMap({ Int($0) }) ?? 2000
       hang(ms)
