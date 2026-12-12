@@ -1,20 +1,23 @@
 -- Adapted from xmonad-contrib XMonad.Actions.DynamicWorkspaces (BSD-3-Clause),
 -- Copyright (c) David Roundy and the Xmonad Community.
--- The XPConfig-taking entry points are not ported (no XMonad.Prompt): withWorkspace,
--- selectWorkspace, renameWorkspace, addWorkspacePrompt and appendWorkspacePrompt.
--- The non-prompt subset below is complete.
+-- The XPConfig-taking prompt entry points are ported on top of XMonad.Prompt;
+-- see that module for how prompts are answered asynchronously here.
 module XMonad.Actions.DynamicWorkspaces
   ( addWorkspace, appendWorkspace, addWorkspaceAt
+  , addWorkspacePrompt, appendWorkspacePrompt
   , addHiddenWorkspace, addHiddenWorkspaceAt
   , removeWorkspace, removeWorkspaceByTag
   , removeEmptyWorkspace, removeEmptyWorkspaceByTag
   , removeEmptyWorkspaceAfter, removeEmptyWorkspaceAfterExcept
-  , renameWorkspaceByName
+  , renameWorkspace, renameWorkspaceByName
+  , withWorkspace, selectWorkspace
   , withNthWorkspace, toNthWorkspace
   , setWorkspaceIndex, withWorkspaceIndex, WorkspaceIndex
   ) where
 import XMonad hiding (workspaces)
 import qualified XMonad.StackSet as W
+import XMonad.Prompt (XPConfig, mkComplFunFromList', mkXPrompt)
+import XMonad.Prompt.Workspace (Wor(..), workspacePrompt)
 import XMonad.Util.WorkspaceCompare (getSortByIndex)
 import qualified XMonad.Util.ExtensibleState as XS
 import qualified Data.Map.Strict as Map
@@ -66,6 +69,42 @@ renameWorkspaceByName w = do
       wmap <- XS.gets workspaceIndexMap
       XS.modify $ \s -> s { workspaceIndexMap =
         Map.map (\t -> if t == oldIM then newIM else t) wmap }
+
+-- | Prompt for a workspace and run an action on it. A tag that does not exist
+--   yet is added hidden first, so an action such as 'W.shift' has somewhere to
+--   move the window.
+withWorkspace :: XPConfig -> (String -> X ()) -> X ()
+withWorkspace c job = do
+  ws <- gets (W.workspaces . windowset)
+  sort <- getSortByIndex
+  let ts = map W.tag $ sort ws
+      job' t | t `elem` ts = job t
+             | otherwise   = addHiddenWorkspace t >> job t
+  mkXPrompt (Wor "") c (mkComplFunFromList' c ts) job'
+
+-- | Prompt for a workspace to view: switch to it, or create and switch to it.
+selectWorkspace :: XPConfig -> X ()
+selectWorkspace conf = workspacePrompt conf $ \w -> do
+  s <- gets windowset
+  if W.tagMember w s
+    then windows $ W.greedyView w
+    else addWorkspace w
+
+-- | Prompt to rename the current workspace.
+renameWorkspace :: XPConfig -> X ()
+renameWorkspace conf = workspacePrompt conf renameWorkspaceByName
+
+-- | Prompt for the name of a new workspace, add it if it does not already
+--   exist, and switch to it.
+addWorkspacePrompt :: XPConfig -> X ()
+addWorkspacePrompt conf =
+  mkXPrompt (Wor "New workspace name: ") conf (const (return [])) addWorkspace
+
+-- | Like 'addWorkspacePrompt', but appends the new workspace to the end of the
+--   list.
+appendWorkspacePrompt :: XPConfig -> X ()
+appendWorkspacePrompt conf =
+  mkXPrompt (Wor "New workspace name: ") conf (const (return [])) appendWorkspace
 
 -- | Like 'withNthWorkspace' for an action that takes the tag rather than the
 --   whole window set.

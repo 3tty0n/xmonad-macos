@@ -2,7 +2,10 @@
 module DynamicWorkspacesTests (runDynamicWorkspacesTests) where
 import XMonad
 import XMonad.Actions.DynamicWorkspaces
-import XMonad.MacOS.Engine (initialState)
+import XMonad.MacOS.Engine (initialState, handleEvent)
+import XMonad.MacOS.Protocol (InputEvent(PromptResultEvent))
+import qualified Data.Map.Strict as M
+import Data.Maybe (listToMaybe)
 import qualified XMonad.StackSet as W
 import Control.Monad (unless)
 
@@ -64,3 +67,38 @@ runDynamicWorkspacesTests = do
     (setWorkspaceIndex 5 >> windows (W.view "2") >> withWorkspaceIndex W.greedyView 5)
   check "setWorkspaceIndex / withWorkspaceIndex round-trips"
     (W.currentTag (windowset indexed) == "1")
+
+  -- The prompt entry points: the engine queues a ShowPrompt and the answer
+  -- arrives as a later event, which is where the workspace action runs.
+  let answer pid text = handleEvent M.empty (PromptResultEvent pid text)
+      promptId st = maybe 0 prId (listToMaybe [r | ShowPrompt r <- commands st])
+  (_, selQ) <- runX conf base (selectWorkspace def)
+  (_, sel) <- runX conf selQ (answer (promptId selQ) (Just "2"))
+  check "selectWorkspace views an existing workspace"
+    (W.currentTag (windowset sel) == "2")
+  (_, selNewQ) <- runX conf base (selectWorkspace def)
+  (_, selNew) <- runX conf selNewQ (answer (promptId selNewQ) (Just "9"))
+  check "selectWorkspace adds and views an unseen workspace"
+    (W.tagMember "9" (windowset selNew) && W.currentTag (windowset selNew) == "9")
+  (_, cancelQ) <- runX conf base (selectWorkspace def)
+  (_, cancelled) <- runX conf cancelQ (answer (promptId cancelQ) Nothing)
+  check "cancelling a prompt changes nothing"
+    (W.currentTag (windowset cancelled) == W.currentTag (windowset base))
+  (_, addQ) <- runX conf base (addWorkspacePrompt def)
+  (_, addedP) <- runX conf addQ (answer (promptId addQ) (Just "5"))
+  check "addWorkspacePrompt adds and views the typed workspace"
+    (W.tagMember "5" (windowset addedP) && W.currentTag (windowset addedP) == "5")
+  (_, appQ) <- runX conf base (appendWorkspacePrompt def)
+  (_, appendedP) <- runX conf appQ (answer (promptId appQ) (Just "z"))
+  check "appendWorkspacePrompt appends and views"
+    (W.currentTag (windowset appendedP) == "z")
+  (_, renQ) <- runX conf withWindow (renameWorkspace def)
+  (_, renamedP) <- runX conf renQ (answer (promptId renQ) (Just "renamed"))
+  check "renameWorkspace renames the current workspace"
+    (W.currentTag (windowset renamedP) == "renamed"
+      && W.findTag 1 (windowset renamedP) == Just "renamed")
+  (_, withQ) <- runX conf withWindow (withWorkspace def (\t -> windows (W.shift t)))
+  (_, withP) <- runX conf withQ (answer (promptId withQ) (Just "tmp"))
+  check "withWorkspace moves the window to an unseen tag without viewing it"
+    (W.findTag 1 (windowset withP) == Just "tmp"
+      && W.currentTag (windowset withP) == "1")

@@ -926,10 +926,73 @@ enum PointerMode: String, Codable { case move, resize, raise }
 struct MouseBind: Codable, Equatable {
   var mask: Int, button: Int, action: PointerMode
 }
+// Where the engine wants the prompt shown. "centered" carries the fractions
+// from XPConfig's CenteredAt; the others ignore them.
+struct PromptPosition: Decodable, Equatable {
+  enum Kind: String, Decodable { case top, bottom, centered }
+  var kind: Kind = .bottom
+  var centerY: Double?
+  var width: Double?
+}
+// One prompt for the helper to show. The engine computes the completion and
+// history lists once, when the prompt opens; the helper owns the input UI and
+// answers with a promptResult event carrying the same id.
+struct PromptRequest: Decodable {
+  var id: Int
+  var text: String
+  var initial: String
+  var completions: [String]
+  var history: [String]
+  var position: PromptPosition
+  var height: Int
+  var font: String
+  var bgColor: String
+  var fgColor: String
+  var borderColor: String
+  var borderWidth: Int
+  var caseSensitive: Bool
+  init(id: Int, text: String, initial: String = "", completions: [String] = [],
+       history: [String] = [], position: PromptPosition = PromptPosition(),
+       height: Int = 24, font: String = "", bgColor: String = "#222222",
+       fgColor: String = "#cccccc", borderColor: String = "#ffffff",
+       borderWidth: Int = 1, caseSensitive: Bool = true)
+  {
+    self.id = id; self.text = text; self.initial = initial
+    self.completions = completions; self.history = history; self.position = position
+    self.height = height; self.font = font; self.bgColor = bgColor; self.fgColor = fgColor
+    self.borderColor = borderColor; self.borderWidth = borderWidth
+    self.caseSensitive = caseSensitive
+  }
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    func str(_ k: CodingKeys, _ d: String) throws -> String {
+      try c.decodeIfPresent(String.self, forKey: k) ?? d
+    }
+    id = try c.decode(Int.self, forKey: .id)
+    text = try str(.text, "")
+    initial = try str(.initial, "")
+    completions = try c.decodeIfPresent([String].self, forKey: .completions) ?? []
+    history = try c.decodeIfPresent([String].self, forKey: .history) ?? []
+    position = try c.decodeIfPresent(PromptPosition.self, forKey: .position)
+      ?? PromptPosition()
+    height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 24
+    font = try str(.font, "")
+    bgColor = try str(.bgColor, "#222222")
+    fgColor = try str(.fgColor, "#cccccc")
+    borderColor = try str(.borderColor, "#ffffff")
+    borderWidth = try c.decodeIfPresent(Int.self, forKey: .borderWidth) ?? 1
+    caseSensitive = try c.decodeIfPresent(Bool.self, forKey: .caseSensitive) ?? true
+  }
+  private enum CodingKeys: String, CodingKey {
+    case id, text, initial, completions, history, position, height, font
+    case bgColor, fgColor, borderColor, borderWidth, caseSensitive
+  }
+}
 enum EngineMessage: Decodable {
   case configure(Int, [KeyBinding], [MouseBind], Appearance)
   case plan(Plan)
   case command(String, UInt64?, UInt64?)
+  case prompt(PromptRequest)
   case pong
   case movePointer(Rect, Rect)
   private enum CodingKeys: String, CodingKey {
@@ -964,6 +1027,7 @@ enum EngineMessage: Decodable {
         try c.decode(String.self, forKey: .name),
         try c.decodeIfPresent(UInt64.self, forKey: .wid),
         try c.decodeIfPresent(UInt64.self, forKey: .space))
+    case "prompt": self = .prompt(try PromptRequest(from: decoder))
     case "movePointer":
       self = .movePointer(
         try c.decode(Rect.self, forKey: .bounds),

@@ -35,6 +35,9 @@ final class KeyboardTap {
   private var suppressSystem = false
   private var logKeys = false
   private var grabUntil: Date?
+  // A prompt is open: the prompt UI owns the keyboard, so every key goes
+  // through except the emergency stop.
+  private var promptMode = false
   // Physical modifier state from flagsChanged/key events. The Option used for
   // XMonadMac bindings is often still held when a plan asks for a native
   // Space switch; synthetic Control-1..9 must not become Control-Option-1..9.
@@ -88,6 +91,15 @@ final class KeyboardTap {
     logKeys = value
     lock.unlock()
   }
+  // While a prompt is open the tap passes every key through to the prompt UI;
+  // only the emergency stop is still consumed. A pending submap grab is
+  // dropped: the prompt, not the submap, owns the next strokes.
+  func setPromptMode(_ value: Bool) {
+    lock.lock()
+    promptMode = value
+    if value { grabUntil = nil }
+    lock.unlock()
+  }
   // Called from the event-tap thread and read by the main thread before a
   // synthetic Space shortcut.
   func currentModifiers() -> Int {
@@ -121,6 +133,10 @@ final class KeyboardTap {
       return consumed ? nil : Unmanaged.passUnretained(event)
     }
     let emergency = code == 53 && mask == (4 | 8 | 64)
+    if promptMode && !emergency {
+      lock.unlock()
+      return Unmanaged.passUnretained(event)
+    }
     let grabbed = enabled && !emergency && (grabUntil.map { $0 > Date() } ?? false)
     if !emergency { grabUntil = nil }
     let key =

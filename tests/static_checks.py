@@ -264,8 +264,20 @@ check('import Graphics.X11' not in gn and 'import Control.DeepSeq' not in gn,
 dw=(root/'src/XMonad/Actions/DynamicWorkspaces.hs').read_text()
 check('DynamicWorkspaceState' in dw and 'getSortByIndex' in dw,
       'DynamicWorkspaces must keep the index map and the ported sort')
-check('import XMonad.Prompt' not in dw and 'mkXPrompt' not in dw,
-      'DynamicWorkspaces must not import the Prompt package')
+check(all(a in dw for a in ['withWorkspace','selectWorkspace','renameWorkspace',
+                            'addWorkspacePrompt','appendWorkspacePrompt']),
+      'DynamicWorkspaces must keep the prompt entry points')
+check('XMonad.Prompt.Workspace' in dw,
+      'DynamicWorkspaces must use the ported XMonad.Prompt')
+pr=(root/'src/XMonad/Prompt.hs').read_text()
+check('safeDirPrompt' not in pr and 'compgen' not in pr,
+      'Prompt must not export the compgen-based helpers')
+sh=(root/'src/XMonad/Prompt/Shell.hs').read_text()
+check('safeDirPrompt' not in sh.split('module XMonad.Prompt.Shell')[1].split(') where')[0],
+      'Shell must not export safeDirPrompt')
+wg=(root/'src/XMonad/Actions/WindowGo.hs').read_text()
+check(all(a in wg for a in ['raiseVar','raiseBrowser','raiseEditor']),
+      'WindowGo must keep the browser/editor raisers')
 crws=(root/'src/XMonad/Actions/CycleRecentWS.hs').read_text()
 check('recentWS' in crws and 'toggleRecentWS' in crws and 'unView' in crws,
       'CycleRecentWS must keep the portable recency, toggle and unView policy')

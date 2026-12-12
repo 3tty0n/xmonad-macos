@@ -36,7 +36,7 @@ initialState c ds = XState
   , pendingFocus=Nothing, nativeFocus=Nothing, nextActionId=0
   , displayAffinity=M.fromList [(displayID (W.screenDetail sc), W.tag (W.workspace sc))
                                | sc <- W.screens ws]
-  , borderOverrides=M.empty, keyGrab=Nothing
+  , borderOverrides=M.empty, keyGrab=Nothing, pendingPrompt=Nothing
   , commands=[], extensibleState=M.empty, menuBarText=Nothing
   , nativeSpacesOn=False, nativeSpaceWorld=Nothing
   , spaceBindings=M.empty, spaceSwitchPending=M.empty, spaceMovePending=M.empty }
@@ -242,6 +242,10 @@ adoptSnapshot snap c previous observed native world bindings tiling now = put ba
   , pendingFocus = case pendingFocus base of
       Just (aid,w) | snapEpoch snap == epoch previous, S.member w live -> Just (aid,w)
       _ -> Nothing
+  -- A prompt cannot survive a new session: the helper closed its panel when
+  -- the epoch changed, so the continuation would never be answered.
+  , pendingPrompt = if snapEpoch snap == epoch previous
+                      then pendingPrompt base else Nothing
   , displayAffinity = M.fromList affinity
   , commands = []
   , extensibleState = extensibleState previous
@@ -1098,12 +1102,15 @@ loop conf keymap s = do
 handleEvent :: M.Map (KeyMask,KeySym) (X ()) -> InputEvent -> X ()
 handleEvent keymap event = case event of
   SnapshotEvent snap -> reconcile snap
-  MouseFloatEvent w -> floatObservedWindow w
+  -- While a prompt is open the user's attention belongs to it: a hover, a
+  -- click on another window, or a mod-drag must not raise, float or refocus
+  -- anything. The helper passes keyboard input to the prompt itself.
+  MouseFloatEvent w -> promptIdle $ floatObservedWindow w
   -- Focus follows the mouse only when the helper is configured to report it.
   -- A hover over the window that already has policy focus is not a request:
   -- raising it would activate its app and push an unmanaged panel in front
   -- (Box Drive's integration window) to the back.
-  PointerFocusEvent w -> do
+  PointerFocusEvent w -> promptIdle $ do
     s <- get
     let known = W.member w (windowset s)
         onScreen = onScreenWorkspace w (windowset s)
@@ -1111,7 +1118,7 @@ handleEvent keymap event = case event of
     when (known && onScreen && not alreadyFocused) $ windows (W.focusWindow w)
   -- A click on the desktop focuses that screen, as a click on the root window
   -- does in xmonad, so M-<n> then acts on it even when it shows no window.
-  ScreenFocusEvent d -> withWindowSet $ \ws ->
+  ScreenFocusEvent d -> promptIdle $ withWindowSet $ \ws ->
     whenJust (find ((==d) . displayID . W.screenDetail) (W.screens ws)) $ \sc ->
       let t = W.tag (W.workspace sc)
       in when (t /= W.currentTag ws) $ windows (W.view t)
@@ -1135,4 +1142,20 @@ handleEvent keymap event = case event of
               modify $ \st -> st {windowset=W.focusWindow w (windowset st)}
           _ -> pure ()
       _ -> pure ()
+  -- The answer to a showPrompt request. Only the matching id resumes the
+  -- continuation; a result for a prompt that was replaced or cleared with a
+  -- new session is dropped. Cancel (no text) drops the action entirely.
+  PromptResultEvent pid mtext -> do
+    s <- get
+    case pendingPrompt s of
+      Just (n, k) | n == pid -> do
+        put s {pendingPrompt=Nothing}
+        whenJust mtext k
+      _ -> pure ()
   _ -> pure ()
+
+-- | Run an action only while no prompt is waiting for its answer.
+promptIdle :: X () -> X ()
+promptIdle act = do
+  busy <- gets (isJust . pendingPrompt)
+  unless busy act

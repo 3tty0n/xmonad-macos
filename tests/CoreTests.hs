@@ -74,7 +74,8 @@ import XMonad.Hooks.StatusBar
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.List (isInfixOf,isPrefixOf,nub,sort,(\\))
-import Data.Maybe (fromMaybe,listToMaybe,isJust)
+import Data.Ratio ((%))
+import Data.Maybe (fromMaybe,listToMaybe,isJust,isNothing)
 import Data.Aeson
 import qualified Data.ByteString.Lazy.Char8 as BL
 import qualified XMonad.Util.ExtensibleState as XS
@@ -90,6 +91,11 @@ import System.Exit (ExitCode(..))
 import System.FilePath (takeDirectory, (</>))
 import System.IO (hClose, openTempFile)
 import XMonad.MacOS.CLI (Paths(..), recompileInstalled)
+import XMonad.Prompt
+  ( XPConfig(..), XPrompt(..), mkXPrompt, mkXPromptWithReturn
+  , mkComplFunFromList, mkComplFunFromList', getNextOfLastWord, getLastWord
+  , skipLastWord, uniqSort, XPHistory(..), attachPendingPrompt )
+import XMonad.Prompt.Input (inputPrompt, (?+))
 
 check :: String -> Bool -> IO ()
 check name ok = unless ok $ ioError $ userError $ "FAIL: " ++ name
@@ -816,6 +822,7 @@ main = do
   runMouseResizableTileTests
   testUpdatePointer
   testShiftKeepsView
+  testPrompt
   putStrLn "PASS: StackSet invariants, layouts, lifecycle, workspaces, hotplug, checkpoints, extensible state, magnifier, boring windows, scratchpads, no borders, key parser, protocol, directional navigation, loggers, workspace predicates and atomic recompile"
 
 -- Three tiles side by side on the first display, as Tall with three would
@@ -1072,6 +1079,94 @@ testShiftKeepsView = do
 -- A predicate that accepts exactly one tag.
 onlyTag :: WorkspaceId -> WSType
 onlyTag t = WSIs (pure (\w -> W.tag w == t))
+
+-- The prompt plumbing: mkXPrompt queues one ShowPrompt command and a pending
+-- continuation; the answer arrives as a later event, which is the only way the
+-- action ever runs.
+newtype TestPrompt = TestPrompt String
+instance XPrompt TestPrompt where showXPrompt (TestPrompt s) = s
+
+testPrompt :: IO ()
+testPrompt = do
+  let run = mkXPrompt (TestPrompt "Run: ") def (mkComplFunFromList' def ["git","github"])
+        (\t -> modify (\s -> s {menuBarText = Just t}))
+  (_, st) <- runX conf initial run
+  check "mkXPrompt queues one ShowPrompt"
+    (length [() | ShowPrompt r <- commands st] == 1)
+  let promptCmd = listToMaybe [r | ShowPrompt r <- commands st]
+  case promptCmd of
+    Nothing -> check "ShowPrompt carries a request" False
+    Just r -> do
+      check "prompt label, completions and initial text"
+        (prLabel r == "Run: " && prCompletions r == ["git","github"] && prInitial r == "")
+      check "prompt defaults"
+        (prPosition r == Bottom && prHeight r == 18 && prBorderWidth r == 1
+          && prCaseSensitive r && prId r >= 0)
+      let wire = BL.unpack (encode (commandJSON (ShowPrompt r)))
+      check "ShowPrompt wire shape"
+        ( "\"type\":\"prompt\"" `isInfixOf` wire
+        && "\"text\":\"Run: \"" `isInfixOf` wire
+        && "\"completions\":[\"git\",\"github\"]" `isInfixOf` wire
+        && "\"kind\":\"bottom\"" `isInfixOf` wire)
+      let centered = BL.unpack (encode (commandJSON (ShowPrompt r {prPosition = CenteredAt (3 % 5) (1 % 2)})))
+      check "CenteredAt goes as plain numbers, not a rational object"
+        ( "\"centerY\":0.6" `isInfixOf` centered
+        && "\"width\":0.5" `isInfixOf` centered)
+      let pid = prId r
+      check "a pending continuation is registered" (isJust (pendingPrompt st))
+      (_, stale) <- runX conf st (handleEvent M.empty (PromptResultEvent (pid + 100) (Just "git")))
+      check "a result for another prompt changes nothing"
+        (menuBarText stale == Nothing && isJust (pendingPrompt stale))
+      (_, cancelled) <- runX conf st (handleEvent M.empty (PromptResultEvent pid Nothing))
+      check "cancel drops the action and the pending slot"
+        (menuBarText cancelled == Nothing && isNothing (pendingPrompt cancelled))
+      (_, answered) <- runX conf st (handleEvent M.empty (PromptResultEvent pid (Just "git status")))
+      check "the answer runs the action"
+        (menuBarText answered == Just "git status" && isNothing (pendingPrompt answered))
+      (hist, _) <- runX conf answered (XS.gets (\(XPHistory m) -> M.lookup "Run: " m))
+      check "the answer is recorded in the prompt history" (hist == Just ["git status"])
+      (_, st2) <- runX conf answered run
+      check "the next prompt shows the recorded history"
+        (maybe False (\q -> prHistory q == ["git status"])
+          (listToMaybe [q | ShowPrompt q <- reverse (commands st2)]))
+  (mv, _) <- runX conf initial
+    (mkXPromptWithReturn (TestPrompt "x") def (const (pure [])) (\t -> pure (t :: String)))
+  check "mkXPromptWithReturn yields Nothing at once" (mv == (Nothing :: Maybe String))
+  -- ?+ attaches to the prompt that was just registered; the attached action
+  -- runs after the prompt's own history recording.
+  (_, attached) <- runX conf initial $ do
+    mkXPrompt (TestPrompt "p") def (const (pure []))
+      (\t -> modify (\s -> s {menuBarText = Just ("first:" ++ t)}))
+    attachPendingPrompt (\t -> modify (\s -> s {menuBarText = Just ("second:" ++ t)}))
+  let pid2 = maybe 0 prId (listToMaybe [r | ShowPrompt r <- commands attached])
+  (_, composed) <- runX conf attached (handleEvent M.empty (PromptResultEvent pid2 (Just "git")))
+  check "the attached action runs after the prompt's own"
+    (menuBarText composed == Just "second:git")
+  (_, withInput) <- runX conf initial
+    (inputPrompt def "Search" ?+ (\t -> modify (\s -> s {menuBarText = Just t})))
+  let pid3 = maybe 0 prId (listToMaybe [r | ShowPrompt r <- commands withInput])
+  (_, inputAnswered) <- runX conf withInput (handleEvent M.empty (PromptResultEvent pid3 (Just "found")))
+  check "inputPrompt delivers through ?+" (menuBarText inputAnswered == Just "found")
+  check "getNextOfLastWord advances"
+    (getNextOfLastWord (TestPrompt "") "git" ["git","github","gitea"] == "github")
+  check "getNextOfLastWord wraps"
+    (getNextOfLastWord (TestPrompt "") "gitea" ["git","github","gitea"] == "git")
+  check "getNextOfLastWord starts at the front"
+    (getNextOfLastWord (TestPrompt "") "gi" ["git","github"] == "git")
+  check "getNextOfLastWord keeps the prefix"
+    (getNextOfLastWord (TestPrompt "") "foo git" ["git","github"] == "foo github")
+  check "getLastWord"
+    (getLastWord "foo bar" == "bar" && getLastWord "solo" == "solo"
+      && getLastWord "" == "" && getLastWord "foo " == "")
+  check "skipLastWord"
+    (skipLastWord "foo bar" == "foo " && skipLastWord "solo" == ""
+      && skipLastWord "foo " == "foo ")
+  check "uniqSort" (uniqSort ["b","a","b","c"] == ["a","b","c"])
+  a <- mkComplFunFromList def ["git","github"] "gi"
+  b <- mkComplFunFromList def ["git","github"] ""
+  check "mkComplFunFromList filters by the typed string" (a == ["git","github"] && null b)
+  a' <- mkComplFunFromList' def ["git","github"] ""
+  check "mkComplFunFromList' yields everything for empty input" (a' == ["git","github"])
 
 testAtomicRecompile :: IO ()
 testAtomicRecompile = do

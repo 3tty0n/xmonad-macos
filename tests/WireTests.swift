@@ -390,6 +390,121 @@ import Foundation
       "a mirrored pair keeps a deterministic id order")
     check(orderedDisplays([], primaryID: 1).isEmpty, "no displays")
   }
+  static func promptChecks() throws {
+    let pjson = """
+      {"type":"prompt","id":3,"text":"Run: ","initial":"git",
+       "completions":["git","github"],"history":["git status","git log"],
+       "position":{"kind":"centered","centerY":0.4,"width":0.5},
+       "height":20,"font":"xft:monospace-12","bgColor":"grey22","fgColor":"grey80",
+       "borderColor":"white","borderWidth":1,"caseSensitive":false}
+      """
+    guard case .prompt(let pr) = try JSONDecoder().decode(
+      EngineMessage.self, from: Data(pjson.utf8))
+    else { fatalError("decode prompt") }
+    check(pr.id == 3 && pr.text == "Run: " && pr.initial == "git", "prompt header")
+    check(pr.completions == ["git", "github"], "prompt completions")
+    check(pr.history == ["git status", "git log"], "prompt history")
+    check(pr.position.kind == .centered && pr.position.centerY == 0.4 && pr.position.width == 0.5,
+          "prompt position fractions")
+    check(pr.height == 20 && pr.font == "xft:monospace-12" && !pr.caseSensitive, "prompt fields")
+    let pmin = """
+      {"type":"prompt","id":1,"text":"New workspace name: "}
+      """
+    guard case .prompt(let pm) = try JSONDecoder().decode(
+      EngineMessage.self, from: Data(pmin.utf8))
+    else { fatalError("decode minimal prompt") }
+    check(
+      pm.initial == "" && pm.completions.isEmpty && pm.history.isEmpty
+        && pm.position.kind == .bottom && pm.caseSensitive,
+      "a minimal prompt decodes with the documented defaults")
+    func rgb(_ c: NSColor?) -> (Int, Int, Int) {
+      guard let c = c?.usingColorSpace(.sRGB) else { return (-1, -1, -1) }
+      return (
+        Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()),
+        Int((c.blueComponent * 255).rounded()))
+    }
+    check(rgb(promptColor("grey22")) == (56, 56, 56), "grey22 is 22 percent gray")
+    check(rgb(promptColor("grey80")) == (204, 204, 204), "grey80 is 80 percent gray")
+    check(rgb(promptColor("gray")) == (128, 128, 128), "a bare gray is halfway")
+    check(rgb(promptColor("#ff0000")) == (255, 0, 0), "hex colour")
+    check(rgb(promptColor("white")) == (255, 255, 255) && rgb(promptColor("black")) == (0, 0, 0),
+          "black and white")
+    check(promptColor("chartreuse") == nil, "an unknown name is refused")
+    check(PromptPolicy.splitLastWord("foo bar") == ("foo ", "bar"), "the prefix keeps the space")
+    check(PromptPolicy.splitLastWord("solo") == ("", "solo"), "a single word has no prefix")
+    let list = ["git", "github", "gitea"]
+    let first = PromptPolicy.complete(
+      "gi", completions: list, caseSensitive: true, backward: false, cached: nil)
+    check(first.input == "git", "the first Tab takes the first match")
+    check(first.cache == list, "the list freezes at the first Tab")
+    let second = PromptPolicy.complete(
+      "git", completions: list, caseSensitive: true, backward: false, cached: first.cache)
+    check(second.input == "github", "the next Tab advances within the frozen list")
+    let third = PromptPolicy.complete(
+      "github", completions: list, caseSensitive: true, backward: false, cached: second.cache)
+    check(third.input == "gitea", "and advances again")
+    let wrapped = PromptPolicy.complete(
+      "gitea", completions: list, caseSensitive: true, backward: false, cached: third.cache)
+    check(wrapped.input == "git", "Tab wraps around")
+    let typed = PromptPolicy.complete(
+      "gi", completions: list, caseSensitive: true, backward: false, cached: nil)
+    check(typed.input == "git", "a fresh word completes from the front")
+    let backward = PromptPolicy.complete(
+      "github", completions: list, caseSensitive: true, backward: true, cached: list)
+    check(backward.input == "git", "Shift-Tab steps back")
+    let backwardWrap = PromptPolicy.complete(
+      "git", completions: list, caseSensitive: true, backward: true, cached: list)
+    check(backwardWrap.input == "gitea", "Shift-Tab wraps backward")
+    let none = PromptPolicy.complete(
+      "z", completions: list, caseSensitive: true, backward: false, cached: nil)
+    check(none.input == "z" && none.cache == nil, "no match keeps the input")
+    let insensitive = PromptPolicy.complete(
+      "G", completions: list, caseSensitive: false, backward: false, cached: nil)
+    check(insensitive.input == "git", "case-insensitive matching")
+    let multi = PromptPolicy.complete(
+      "foo gi", completions: list, caseSensitive: true, backward: false, cached: nil)
+    check(multi.input == "foo git", "the last word is completed in place")
+    let hist = ["newest", "older", "oldest"]
+    let up1 = PromptPolicy.historyStep(history: hist, index: nil, draft: "typed", down: false)
+    check(up1.text == "newest" && up1.index == 0, "Up takes the newest entry")
+    let up2 = PromptPolicy.historyStep(history: hist, index: 0, draft: "typed", down: false)
+    check(up2.text == "older" && up2.index == 1, "Up walks back through the history")
+    let up3 = PromptPolicy.historyStep(history: hist, index: 2, draft: "typed", down: false)
+    check(up3.index == 2, "Up stops at the oldest entry")
+    let down1 = PromptPolicy.historyStep(history: hist, index: 1, draft: "typed", down: true)
+    check(down1.text == "newest" && down1.index == 0, "Down walks forward")
+    let down2 = PromptPolicy.historyStep(history: hist, index: 0, draft: "typed", down: true)
+    check(down2.text == "typed" && down2.index == nil, "Down at the top restores the draft")
+    let downNil = PromptPolicy.historyStep(history: hist, index: nil, draft: "typed", down: true)
+    check(downNil.index == nil, "Down outside the history does nothing")
+    let screen = NSRect(x: 0, y: 0, width: 1000, height: 800)
+    check(
+      PromptPolicy.frame(position: PromptPosition(kind: .top), height: 20, screen: screen)
+        == NSRect(x: 0, y: 780, width: 1000, height: 20), "the top prompt spans the screen")
+    check(
+      PromptPolicy.frame(position: PromptPosition(kind: .bottom), height: 20, screen: screen)
+        == NSRect(x: 0, y: 0, width: 1000, height: 20), "the bottom prompt spans the screen")
+    check(
+      PromptPolicy.frame(
+        position: PromptPosition(kind: .centered, centerY: 0.5, width: 0.5), height: 20,
+        screen: screen)
+        == NSRect(x: 250, y: 390, width: 500, height: 20), "a centered prompt is centred")
+    check(PromptPolicy.font("xft:monospace-12").pointSize == 12, "the xft size is honoured")
+    check(
+      PromptPolicy.font("xft:monospace-12").fontName.hasPrefix("Menlo"),
+      "monospace maps to Menlo")
+    check(
+      PromptPolicy.font("xft:Menlo-14").fontName.hasPrefix("Menlo")
+        && PromptPolicy.font("xft:Menlo-14").pointSize == 14,
+      "a real family name and size are used")
+    check(
+      !PromptPolicy.font("xft:sans-12").fontName.hasPrefix("Menlo")
+        && PromptPolicy.font("xft:sans-12").pointSize == 12,
+      "sans uses the system font")
+    check(PromptPolicy.font("-misc-fixed-*-*-*-*-12-*-*-*-*-*-*-*").pointSize == 12,
+          "an unparsable XLFD falls back at size 12")
+    check(PromptPolicy.font("").pointSize == 12, "an empty font falls back")
+  }
   static func main() throws {
     spaceChecks()
     displayOrderChecks()
@@ -399,6 +514,7 @@ import Foundation
     scanReadinessChecks()
     writeBackoffChecks()
     try recoveryJournalChecks()
+    try promptChecks()
     let primary = Rect(x: 0, y: 0, width: 1512, height: 982)
     check(Rect.quartz(appKit: primary, primaryTop: 982) == primary, "primary origin")
     check(

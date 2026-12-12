@@ -1,17 +1,18 @@
 -- Adapted from xmonad-contrib XMonad.Actions.WindowGo (public domain).
--- Browser/editor helpers that read $BROWSER/$EDITOR via Prompt.Shell are not
--- ported.
 module XMonad.Actions.WindowGo
   ( raise, raiseNext, runOrRaise, runOrRaiseNext
   , raiseMaybe, raiseNextMaybe, raiseNextMaybeCustomFocus
+  , raiseBrowser, raiseEditor
   , runOrRaiseAndDo, runOrRaiseMaster, raiseAndDo, raiseMaster
   , ifWindows, ifWindow, raiseHook
   ) where
 import Control.Monad (filterM)
+import Data.Char (toLower)
 import Data.List (nub, sortBy)
 import XMonad.Core
 import XMonad.ManageHook
 import XMonad.Operations (spawn, windows, withWindowSet)
+import XMonad.Prompt.Shell (getBrowser, getEditor)
 import qualified XMonad.StackSet as W
 
 workspacesSorted :: Ord i => W.StackSet i l a s sd -> [W.Workspace i l a]
@@ -79,3 +80,15 @@ raiseMaster raisef thatUserQuery = raiseAndDo raisef thatUserQuery (\_ -> window
 
 runOrRaiseMaster :: String -> Query Bool -> X ()
 runOrRaiseMaster run query = runOrRaiseAndDo run query (\_ -> windows W.swapMaster)
+
+-- | Raise a window whose application matches the program named by the given IO
+-- action, or run that program if no such window exists. The class match is
+-- case-folded on the window side, as upstream.
+raiseVar :: IO String -> X ()
+raiseVar getvar = io getvar >>= \var ->
+  runOrRaise var (fmap (map toLower) className =? var)
+
+-- | Raise (or start) the user's browser, from $BROWSER.
+raiseBrowser, raiseEditor :: X ()
+raiseBrowser = raiseVar getBrowser
+raiseEditor = raiseVar getEditor

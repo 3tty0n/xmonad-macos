@@ -7,8 +7,17 @@ window titles or frames of other applications, but it does create and close
 fixture windows, so it requires --allow-desktop. The multi-display check needs
 at least two displays and reports itself skipped on a single-display machine.
 
+With --native-spaces it additionally verifies the opt-in nativeSpaces mode:
+the fullscreen-Space round trip is automatic, while the Space-switch and
+cross-Space move checks switch the user's display and move the fixture window
+between Spaces. Those chords are posted by the fixture only when it holds
+Accessibility permission; otherwise the driver prints the keys for the user to
+press. Run it from a normal (non-fullscreen) Space and stay off the mouse and
+keyboard while a chord is outstanding.
+
 Usage:
   python3 tests/ax_harness.py --allow-desktop [--fixture PATH]
+  python3 tests/ax_harness.py --allow-desktop --native-spaces
 
 Requires a running, configured XMonadMac and Accessibility permission for it.
 """
@@ -463,12 +472,294 @@ def test_mixed_displays(fixture, directory):
         app.quit()
 
 
+def read_status():
+    return read_json(STATUS)
+
+
+def wait_status(predicate, description, timeout=12.0):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        last = read_status()
+        if predicate(last):
+            return last
+        time.sleep(0.25)
+    fail(f"timed out waiting for {description}", last)
+
+
+def wait_epoch(after, description, timeout=12.0):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        last = dump_snapshot()
+        if last.get("epoch") != after:
+            return last
+        time.sleep(0.25)
+    fail(f"timed out waiting for {description}", last)
+
+
+def wait_status_epoch(after, description, timeout=12.0):
+    """Wait for the helper's epoch.
+
+    The helper sends no snapshot while a fullscreen Space is active, so the
+    dump stays at the previous epoch; the status file keeps moving.
+    """
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        last = read_status()
+        if last.get("epoch") != after:
+            return last["epoch"]
+        time.sleep(0.1)
+    fail(f"timed out waiting for {description}", last)
+
+
+def current_tag():
+    for entry in read_status().get("workspaces", []):
+        if entry.get("current"):
+            return entry.get("tag")
+    return None
+
+
+def test_native_spaces(fixture, directory, workspace_mod="command"):
+    """nativeSpaces mode against the real desktop.
+
+    The fullscreen round trip is fully automatic; the helper sends no snapshot
+    while the fullscreen Space is active, so it is checked from the status
+    file and the fixture's own frames. The Space-switch and the cross-Space
+    move chords are posted by the fixture when it holds Accessibility
+    permission; otherwise the driver prints the keys and waits for the user to
+    press them. Do not touch the mouse or keyboard while a chord is
+    outstanding: a shift applies to whatever window is focused.
+    """
+    prefix = "AXFixture-native"
+    state = directory / "native.json"
+    app = launch(fixture, state, "--windows", "1", "--title-prefix", prefix)
+    try:
+        pid = app.state()["pid"]
+        snapshot = wait_for(
+            lambda s: s.get("nativeSpaces") and len(windows_of(s, pid)) == 1,
+            "nativeSpaces mode with the fixture window")
+        window = windows_of(snapshot, pid)[0]
+        title = title_of(window)
+        wid = window["wid"]
+        display = window["onDisplay"]
+        worlds = [d for d in snapshot.get("spaces", []) if d["display"] == display]
+        check(len(worlds) == 1,
+              "no Space observation for the fixture display", worlds)
+        world = worlds[0]
+        user_spaces = [s["id"] for s in world["spaces"] if s.get("type") == 0]
+        check(2 <= len(user_spaces) <= 9,
+              "the switch checks need two to nine user Spaces", user_spaces)
+        check(window.get("space") == world["current"],
+              "the fixture window is not on the display's active Space", window)
+        check(world["current"] in user_spaces,
+              "start the check from a normal Space, not a fullscreen Space",
+              world)
+        trusted = app.state().get("trusted") is True
+
+        def press(keys, description):
+            if trusted:
+                app.send("post-key " + " ".join(keys))
+                print(f"  posted {'+'.join(keys)} ({description})", flush=True)
+            else:
+                print(f"  PRESS {'+'.join(keys)} now ({description})", flush=True)
+
+        def wait_focused(description, timeout=12.0):
+            # The fixture moves focus by activating a window that may be on
+            # another Space, which switches the view. Require the scan to show
+            # the window on the display's current Space, not a stale focusing
+            # snapshot; otherwise the next shift chord acts on another window.
+            # Activation can land before the Space animation ends, so retry.
+            deadline = time.time() + timeout
+            last = None
+            next_activate = 0.0
+            while time.time() < deadline:
+                last = dump_snapshot()
+                current = {d.get("display"): d.get("current")
+                           for d in last.get("spaces", [])}
+                w = by_title(last, pid, title)
+                if (last.get("focused") == wid and w is not None
+                        and current.get(w.get("onDisplay")) == w.get("space")):
+                    return
+                if time.time() >= next_activate:
+                    app.send("focus 1")
+                    next_activate = time.time() + 1.5
+                time.sleep(0.25)
+            fail(f"{description}: the fixture window never became focused, "
+                 "so no shift chord is posted that would apply to another "
+                 "window", last)
+
+        def wait_window_space(space_id, description, timeout=10.0):
+            deadline = time.time() + timeout
+            last = None
+            while time.time() < deadline:
+                last = dump_snapshot()
+                w = by_title(last, pid, title)
+                if w is not None and w.get("space") == space_id:
+                    return last, w
+                time.sleep(0.25)
+            fail(f"timed out waiting for {description}", last)
+
+        def wait_tag(tag, description, timeout=12.0):
+            wait_status(
+                lambda s: any(entry.get("tag") == tag and entry.get("current")
+                              for entry in s.get("workspaces", [])),
+                description, timeout)
+
+        # Mission Control order numbers the Spaces; the workspace tags follow
+        # the same order, so Space i shows workspace str(i + 1).
+        idx0 = user_spaces.index(world["current"])
+        idx1 = (idx0 + 1) % len(user_spaces)
+        tag0, tag1 = str(idx0 + 1), str(idx1 + 1)
+
+        print("  nativeSpaces: fullscreen round trip", flush=True)
+        epoch0 = snapshot["epoch"]
+
+        def fixture_window(timeout=8.0):
+            deadline = time.time() + timeout
+            last = None
+            while time.time() < deadline:
+                last = app.state()
+                for item in last.get("windows", []):
+                    if item.get("id") == 1:
+                        return item
+                time.sleep(0.1)
+            fail("the fixture lost its window", last)
+
+        def fullscreen_frame(description, timeout=8.0):
+            deadline = time.time() + timeout
+            last = None
+            while time.time() < deadline:
+                last = app.state()
+                item = next((w for w in last.get("windows", [])
+                             if w.get("id") == 1), None)
+                if item is None:
+                    time.sleep(0.1)
+                    continue
+                screen = next((s for s in last.get("screens", [])
+                               if s.get("index") == item.get("screen")), None)
+                if screen is not None:
+                    frame, host = item["topLeftFrame"], screen["frame"]
+                    if (frame["width"] >= host["width"] - 40
+                            and frame["height"] >= host["height"] - 40):
+                        return item
+                time.sleep(0.1)
+            fail(f"timed out waiting for {description}", last)
+
+        app.send("fullscreen 1")
+        wait_status(lambda s: s.get("nativeFullScreen") is True,
+                    "the helper to report the fullscreen Space")
+        epoch_fs = wait_status_epoch(
+            epoch0, "the epoch to bump on entering fullscreen")
+        wait_status(
+            lambda s: any(entry.get("display") == display
+                          and entry.get("current") not in user_spaces
+                          for entry in s.get("spaceWorld", [])),
+            "the display to show the fullscreen Space")
+        # Tiling stays suspended while the fullscreen Space is active: the
+        # helper sends no snapshot, so the engine has no world to act on.
+        fullscreen = fullscreen_frame("the fullscreen frame to settle")
+        check(fullscreen.get("minimized") is False,
+              "the fullscreen window was minimized", fullscreen)
+        time.sleep(2.0)
+        again = fixture_window()
+        check(frame_close(again.get("topLeftFrame"),
+                          fullscreen.get("topLeftFrame")),
+              "the tiler moved the window inside the fullscreen Space",
+              {"observed": again.get("topLeftFrame"),
+               "expected": fullscreen.get("topLeftFrame")})
+        app.send("fullscreen 1")
+        wait_status(lambda s: s.get("nativeFullScreen") is False,
+                    "the fullscreen Space to end")
+        wait_status_epoch(epoch_fs, "the epoch to bump on leaving fullscreen")
+        snap = wait_for(
+            lambda s: s.get("epoch") != epoch0
+            and (by_title(s, pid, title) or {}).get("space") == world["current"],
+            "a snapshot of the window back on its user Space")
+        w = by_title(snap, pid, title)
+        check(w is not None and w["wid"] == wid,
+              "the window did not keep its identity across the fullscreen "
+              "Space", w)
+        check(not frame_close(w.get("frame"), fullscreen.get("topLeftFrame")),
+              "the window was not re-tiled after leaving fullscreen",
+              {"observed": w.get("frame"),
+               "was": fullscreen.get("topLeftFrame")})
+
+        print(f"  nativeSpaces: cross-Space move ({workspace_mod}+shift+"
+              f"{tag1}) and back", flush=True)
+        app.send("focus 1")
+        wait_focused("before the move chord")
+        press([workspace_mod, "shift", tag1],
+              "move the fixture window to the next Space")
+        snap, w = wait_window_space(
+            user_spaces[idx1], "the bridged move to land")
+        check(w.get("minimized") is False and not w.get("ownedHidden"),
+              "the moved window was hidden", w)
+        time.sleep(1.0)
+        print(f"  note: view after the cross-Space move: {current_tag()}",
+              flush=True)
+        app.send("focus 1")
+        wait_focused("before the move-back chord")
+        press([workspace_mod, "shift", tag0],
+              "move the fixture window back to its own Space")
+        snap, w = wait_window_space(
+            user_spaces[idx0], "the window to move back")
+
+        print(f"  nativeSpaces: view switch ({workspace_mod}+{tag1}) and back",
+              flush=True)
+        # Whatever the focus dance left the view on, return it first.
+        if current_tag() != tag0:
+            press([workspace_mod, tag0], "restore the view")
+            wait_tag(tag0, "the view to return to the window's Space")
+        epoch = dump_snapshot()["epoch"]
+        press([workspace_mod, tag1], "switch to the next Space")
+        wait_epoch(epoch, "the forwarded shortcut to switch the Space")
+        wait_tag(tag1, "the engine to view the next Space's workspace")
+        wait_status(
+            lambda s: any(entry.get("display") == display
+                          and entry.get("current") == user_spaces[idx1]
+                          for entry in s.get("spaceWorld", [])),
+            "the display to show the next Space")
+        snap = dump_snapshot()
+        w = by_title(snap, pid, title)
+        # A scan only sees the Space on screen, so the window staying on the
+        # old Space means it may be absent; if it is here, it must not have
+        # followed the view.
+        check(w is None or w.get("space") == user_spaces[idx0],
+              "the window followed the view", w)
+        check(w is None or (w.get("minimized") is False
+                            and not w.get("ownedHidden")),
+              "switching Spaces hid or minimized the window", w)
+        check(fixture_window().get("minimized") is False,
+              "switching Spaces minimized the fixture window")
+        epoch = snap["epoch"]
+        press([workspace_mod, tag0], "switch back")
+        wait_epoch(epoch, "the switch back to land")
+        wait_tag(tag0, "the view to return")
+        snap, w = wait_window_space(
+            user_spaces[idx0], "the session to settle", timeout=8.0)
+        check(w.get("minimized") is False and not w.get("ownedHidden"),
+              "the fixture window ended hidden", w)
+    finally:
+        app.quit()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixture", default=str(
         Path(__file__).resolve().parent.parent / "build/AXFixture.app/Contents/MacOS/AXFixture"))
     parser.add_argument("--allow-desktop", action="store_true",
                         help="allow creating and closing fixture windows on the desktop")
+    parser.add_argument("--native-spaces", action="store_true",
+                        help="also run the nativeSpaces desktop checks; these "
+                             "switch Spaces and move fixture windows, and post "
+                             "key chords when AXFixture holds Accessibility "
+                             "permission")
+    parser.add_argument("--workspace-mod", default="option",
+                        help="modifier name for the workspace chords; must "
+                             "match the running config's modMask (the project "
+                             "configs use mod1Mask, which is Option)")
     args = parser.parse_args()
     if not args.allow_desktop:
         raise SystemExit(
@@ -488,9 +779,13 @@ def main():
         test_hung_app_does_not_starve(args.fixture, directory)
         test_accessory_fixed(args.fixture, directory)
         mixed = test_mixed_displays(args.fixture, directory)
+        native = ""
+        if args.native_spaces:
+            test_native_spaces(args.fixture, directory, args.workspace_mod)
+            native = "/native Spaces"
         print("PASS: native AX fixture (membership/focus/close/minimize/"
               "duplicate titles/native tabs/hung app/accessory fixed-size float"
-              f"/multi-display: {mixed})")
+              f"/multi-display: {mixed}{native})")
     finally:
         subprocess.run(["pkill", "-x", "AXFixture"], capture_output=True)
         shutil.rmtree(directory, ignore_errors=True)

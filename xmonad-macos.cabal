@@ -47,6 +47,10 @@ library
     XMonad.Operations
     XMonad.ManageHook
     XMonad.Config
+    XMonad.Prompt
+    XMonad.Prompt.Shell
+    XMonad.Prompt.Workspace
+    XMonad.Prompt.Input
     XMonad.Util.EZConfig
     XMonad.Util.Types
     XMonad.Util.WorkspaceCompare

@@ -54,10 +54,12 @@ CGWindowList. Older engines ignore these fields.
 {"type":"key","mask":8,"sym":106}
 {"type":"key","mask":0,"sym":97,"grabbed":true}
 {"type":"mouseFloat","wid":1}
+{"type":"promptResult","id":3,"text":"git status"}
 ```
 
 `grabbed` answers a `grab`; any key is allowed (`sym=0` if unknown).
 An ordinary key event clears any pending grab.
+`promptResult` answers a `prompt` (see below); `text` is absent on cancel.
 
 ## Engine → helper
 
@@ -136,7 +138,8 @@ Helper restarts remap handles using public fingerprints.
 
 ## Control
 
-`ping`/`exit` helper→engine; `pong`/`command`/`movePointer` engine→helper.
+`ping`/`exit`/`promptResult` helper→engine; `pong`/`command`/`movePointer`/
+`prompt` engine→helper.
 Commands: `close`, `reload`, `recompile`, `pause`, `quit`, `grab`,
 `createSpace`, and `destroySpace` (with a `space` field). `createSpace` and
 `destroySpace` are forwarded to the external `fullSpaces` backend. JSON is
@@ -149,3 +152,32 @@ an active mod-drag. Older helpers reject this message; install the matching app.
 `grab` captures one stroke for a submap. Nested submaps reissue it. It expires
 after 5 s, on pause or on `configure`; emergency stop is never captured.
 Escape or an unbound stroke cancels in the engine; there is no `ungrab`.
+
+## Prompt
+
+`prompt` is a top-level engine→helper message (not a `command`); the helper
+answers with `promptResult` helper→engine. The engine computes the completion
+and history lists once, when the prompt opens; the helper owns the input UI.
+
+```json
+{"type":"prompt","id":3,"text":"Run: ","initial":"","completions":["git","github"],
+ "history":["git status"],"position":{"kind":"bottom"},
+ "height":18,"font":"xft:monospace-12","bgColor":"grey22","fgColor":"grey80",
+ "borderColor":"white","borderWidth":1,"caseSensitive":true}
+```
+
+`position.kind` is `top`, `bottom`, or `centered`; `centered` also carries
+`centerY` and `width` as fractions (0–1) of the screen. `history` is newest
+first. The helper shows the panel, cycles `completions` by the typed last word
+on Tab/Shift-Tab, walks `history` on the arrows, and submits on Return. It
+may grow a panel that is shorter than the font's line box.
+
+```json
+{"type":"promptResult","id":3,"text":"git status"}
+```
+
+`text` is absent when the user cancels (Esc, Ctrl-G, Ctrl-[). Only the matching
+`id` resumes the engine's continuation; a result for a replaced or cleared
+prompt is dropped. The helper passes all keyboard input through while a prompt
+is open, except the emergency stop, and closes any open prompt on pause or
+engine restart without answering it.

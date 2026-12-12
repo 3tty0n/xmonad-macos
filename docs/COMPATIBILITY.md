@@ -49,7 +49,7 @@ the same names.
 | `Layout.NoBorders` | No `OnlyLayoutFloatBelow` / `OtherIndicated`, no deprecated `borderEventHook` |
 | `Actions.CycleWS` | `WSType`, `doTo`, `findWorkspace`; no `nextScreen` / `swapNextScreen`; use `PhysicalScreens` or `OnScreen` |
 | `Actions.CycleRecentWS` | `recentWS`, `unView`, toggle functions; no held-modifier `cycleRecentWS` / `cycleRecentNonEmptyWS` / `cycleWindowSets` |
-| `Actions.DynamicWorkspaces` | Add / append / remove / rename workspaces and the workspace index map. `withWorkspace`, `selectWorkspace`, `renameWorkspace`, `addWorkspacePrompt` and `appendWorkspacePrompt` are not ported (no Prompt package) |
+| `Actions.DynamicWorkspaces` | Add / append / remove / rename workspaces, the workspace index map, and the prompt entry points `withWorkspace`, `selectWorkspace`, `renameWorkspace`, `addWorkspacePrompt` and `appendWorkspacePrompt`, on top of the ported `XMonad.Prompt` |
 | `Actions.Navigation2D` | Line/center/side strategies, window/screen navigation and swaps, `switchLayer`; observed rectangles, no layout modifier. No unmapped-window rectangles or Prompt integration |
 | `Actions.GroupNavigation` | Query-based navigation and `historyHook`; history persists through `ExtensibleState`, without `deepseq` |
 | `Actions.UpdatePointer` | `updatePointer refPos ratio` in `logHook`; observed geometry, no warp inside the focused window or during mod-drag. Requires the matching helper |
@@ -59,11 +59,11 @@ the same names.
 | `Actions.WithAll` / `SinkAll` / `RotSlaves` | |
 | `Actions.SwapWorkspaces` / `DwmPromote` / `Promote` | |
 | `Actions.PhysicalScreens` / `OnScreen` / `FocusNth` | |
-| `Actions.WorkspaceNames` | Names, `workspaceNamesPP`, `swapTo` / `swapWithCurrent`; show names in the menu bar icon's tooltip via `macMenuBarPP (workspaceNamesPP def)`. No `renameWorkspace` (Prompt) or `workspaceNamesEwmh` (EWMH) |
+| `Actions.WorkspaceNames` | Names, `workspaceNamesPP`, `swapTo` / `swapWithCurrent`; show names in the menu bar icon's tooltip via `macMenuBarPP (workspaceNamesPP def)`. No `renameWorkspace` / `workspaceNamePrompt` (they need the unported `historyCompletionP` and `promptKeymap` machinery) or `workspaceNamesEwmh` (EWMH) |
 | `Actions.CopyWindow` | No `copiesPP` |
 | `Actions.FindEmptyWorkspace` / `FloatKeys` | |
 | `Actions.SpawnOn` | `spawnOn`, `spawnHere`, `spawnAndDo`, `manageSpawn`, `manageSpawnWithGC`; no Prompt helpers. Matches the window pid against the spawned shell and its descendants (read with `ps`), so apps started through `open` or already running never match; add `manageSpawn` to `manageHook` |
-| `Actions.WindowGo` | No `$BROWSER` / `$EDITOR` |
+| `Actions.WindowGo` | `raiseVar` plus the `$BROWSER` / `$EDITOR` helpers `raiseBrowser` / `raiseEditor`, via the ported `Prompt.Shell` |
 | `Actions.Submap` | No `visualSubmap`; the grab lapses after 5 s |
 | `Hooks.ManageHelpers` / `InsertPosition` | No X11 property queries |
 | `Hooks.OnPropertyChange` / `DynamicProperty` | `onXPropertyChange`, `onTitleChange`, `onClassChange`, `dynamicTitle`; the hook runs when a snapshot's title or app/bundle differs from the previous one, so detection is snapshot-latency bound and a change that reverts between snapshots is missed. Takes the config like upstream's `onXPropertyChange`; `dynamicPropertyChange` is `onXPropertyChange` (no `Event`). Only `WM_NAME`, `_NET_WM_NAME` and `WM_CLASS` are known; the endo does not request focus |
@@ -78,8 +78,9 @@ the same names.
 | `Util.ExtensibleState` | X monad only; `PersistentExtension` rides in the checkpoint |
 | `Util.Run` | No dzen / `runInTerm` |
 | `Util.NamedScratchpad` | `NSP` is created on demand and shows in the status list; a checkpoint restore drops it |
+| `Prompt` / `Prompt.Shell` / `Prompt.Workspace` / `Prompt.Input` | One-shot prompts: the engine computes the completion and history lists once and sends them to the helper, which owns the input UI and answers with `promptResult`. Prompts are asynchronous, so `?+` is specialized to X and String and chains onto the registered continuation. `XPrompt` has only `showXPrompt`; the completion-list window, multiple modes, `promptKeymap`, `autoComplete`, `maxComplRows` / `maxComplColumns`, `alwaysHighlight`, `historyCompletion` and the compgen-based file completions (`safeDirPrompt`) are not ported — a config using them fails to compile. The helper filters completions by prefix only, so a custom `searchPredicate` is not honored while cycling |
 
-Not ported: Tabbed, Decoration, Prompt, EWMH, `Layout.WindowNavigation`.
+Not ported: Tabbed, Decoration, EWMH, `Layout.WindowNavigation`.
 
 Use `Navigation2D` bindings without importing `WindowNavigation` or adding
 `windowNavigation`: this port uses observed window frames. Named scratchpad

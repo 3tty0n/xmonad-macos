@@ -8,7 +8,14 @@
 // without needing its own Accessibility permission. The state also reports the
 // screen arrangement (frames, scale factors, main display), and `move-to-screen`
 // places a window on a chosen screen for the mixed-display checks.
+//
+// `fullscreen` toggles a window's native full-screen Space, and `post-key`
+// synthesizes a key chord for the native-Spaces checks. Posting keyboard
+// events needs the fixture to hold Accessibility permission; the state reports
+// `trusted` so the driver can post the chords itself or ask the user to press
+// them instead.
 import AppKit
+import ApplicationServices
 import Foundation
 
 struct FixtureRect: Codable {
@@ -42,10 +49,32 @@ struct FixtureScreen: Codable {
   var primary: Bool
 }
 
+// US layout virtual key codes for the keys `post-key` can chord, and the
+// modifier keys with their CGEventFlags bits. The helper's tap maps the
+// physical codes to keysyms the same way, so a posted chord reaches the
+// engine exactly like a physical press.
+let fixtureKeyCodes: [String: CGKeyCode] = [
+  "1": 18, "2": 19, "3": 20, "4": 21, "5": 23,
+  "6": 22, "7": 26, "8": 28, "9": 25, "0": 29,
+  "q": 12, "w": 13, "e": 14, "r": 15, "t": 17, "y": 16, "u": 32,
+  "i": 34, "o": 31, "p": 35, "a": 0, "s": 1, "d": 2, "f": 3, "g": 5,
+  "h": 4, "j": 38, "k": 40, "l": 37, "z": 6, "x": 7, "c": 8, "v": 9,
+  "b": 11, "n": 45, "m": 46,
+  "escape": 53, "return": 36, "space": 49,
+]
+let fixtureModifierKeys: [String: (code: CGKeyCode, flag: CGEventFlags)] = [
+  "shift": (56, .maskShift), "control": (59, .maskControl),
+  "option": (58, .maskAlternate), "alt": (58, .maskAlternate),
+  "command": (55, .maskCommand), "cmd": (55, .maskCommand),
+]
+
 struct FixtureState: Codable {
   var pid: Int32
   var accessory: Bool
   var hung: Bool
+  // Whether the process holds Accessibility permission, which keyboard event
+  // posting requires; the driver uses it to pick post-vs-press.
+  var trusted: Bool
   var updated: Double
   // maxY of the main display in AppKit global coordinates; the helper and the
   // topLeftFrame conversion below use it as the top edge.
@@ -205,6 +234,58 @@ final class FixtureApp: NSObject, NSApplicationDelegate {
     writeState()
   }
 
+  private func toggleFullScreen(_ id: Int) {
+    guard let window = windows[id] else { return }
+    window.toggleFullScreen(nil)
+    writeState()
+  }
+
+  // Synthesize a key chord (e.g. "post-key command 2") the way the helper
+  // forwards a Mission Control shortcut: a private event source, and anything
+  // physically held released for the chord and pressed again afterwards, so
+  // the system sees exactly the intended modifiers. Requires Accessibility
+  // permission; without it the events are silently dropped.
+  private func postKeyCombination(_ words: [Substring]) {
+    guard let key = words.last?.lowercased(),
+      let keyCode = fixtureKeyCodes[key] else { return }
+    var chord = CGEventFlags()
+    var pressed: [(CGKeyCode, CGEventFlags)] = []
+    for word in words.dropLast() {
+      guard let modifier = fixtureModifierKeys[String(word).lowercased()] else { return }
+      chord.formUnion(modifier.flag)
+      if !pressed.contains(where: { $0.0 == modifier.code }) {
+        pressed.append((modifier.code, modifier.flag))
+      }
+    }
+    let source = CGEventSource(stateID: .privateState)
+    func post(_ code: CGKeyCode, _ down: Bool, _ flags: CGEventFlags, modifier: Bool) {
+      guard let event = CGEvent(
+        keyboardEventSource: source, virtualKey: code, keyDown: down)
+      else { return }
+      if modifier { event.type = .flagsChanged }
+      event.flags = flags
+      event.post(tap: .cghidEventTap)
+    }
+    let held = CGEventSource.flagsState(.hidSystemState).rawValue
+    let physical: [(CGKeyCode, CGEventFlags)] = [
+      (56, .maskShift), (59, .maskControl), (58, .maskAlternate), (55, .maskCommand),
+    ]
+    var remaining = held
+    for (code, flag) in physical where held & flag.rawValue != 0 {
+      remaining &= ~flag.rawValue
+      post(code, true, CGEventFlags(rawValue: remaining), modifier: true)
+    }
+    for (code, flag) in pressed { post(code, true, flag, modifier: true) }
+    post(keyCode, true, chord, modifier: false)
+    post(keyCode, false, chord, modifier: false)
+    for (code, flag) in pressed.reversed() { post(code, false, flag, modifier: true) }
+    var restored = CGEventFlags()
+    for (code, flag) in physical.reversed() where held & flag.rawValue != 0 {
+      restored.formUnion(flag)
+      post(code, true, restored, modifier: true)
+    }
+  }
+
   private func hang(_ milliseconds: Int) {
     hung = true
     writeState()
@@ -265,7 +346,7 @@ final class FixtureApp: NSObject, NSApplicationDelegate {
     }
     let state = FixtureState(
       pid: ProcessInfo.processInfo.processIdentifier,
-      accessory: accessory, hung: hung,
+      accessory: accessory, hung: hung, trusted: AXIsProcessTrusted(),
       updated: Date().timeIntervalSince1970,
       primaryTop: Double(primaryHeight), screens: screens, windows: states)
     do {
@@ -329,6 +410,10 @@ final class FixtureApp: NSObject, NSApplicationDelegate {
       if rest.count == 2, let id = Int(rest[0]), let index = Int(rest[1]) {
         moveToScreen(id, index)
       }
+    case "fullscreen":
+      if let id = parts.dropFirst().first.flatMap({ Int($0) }) { toggleFullScreen(id) }
+    case "post-key":
+      postKeyCombination(Array(parts.dropFirst()))
     case "hang":
       let ms = parts.dropFirst().first.flatMap({ Int($0) }) ?? 2000
       hang(ms)

@@ -26,7 +26,10 @@ data InputEvent
   | MouseFloatEvent Window     -- a mod-drag started on this window
   | PointerFocusEvent Window   -- the pointer moved onto this window
   | ScreenFocusEvent Int       -- a click on no window, on this display
-  | AckEvent Int (Maybe Window) Bool  -- action id, observed focus, expired
+  | AckEvent Int (Maybe Window) Bool  -- ^ action id, observed focus, expired
+  -- The answer to a showPrompt request: its id and the text, or no text when
+  -- the user cancelled.
+  | PromptResultEvent Int (Maybe String)
   | PingEvent                  -- liveness check
   | ExitEvent                  -- shut down
   deriving (Show)
@@ -43,6 +46,7 @@ instance FromJSON InputEvent where
       "pointerFocus" -> PointerFocusEvent <$> o .: "wid"
       "screenFocus" -> ScreenFocusEvent <$> o .: "display"
       "ack" -> AckEvent <$> o .: "action" <*> o .:? "focused" <*> o .:? "expired" .!= False
+      "promptResult" -> PromptResultEvent <$> o .: "id" <*> o .:? "text"
       "ping" -> pure PingEvent
       "exit" -> pure ExitEvent
       _ -> fail $ "Unknown input type: " ++ t
@@ -133,4 +137,30 @@ commandJSON c = case c of
            ,"space" .= sid]
   MovePointer bounds focus ->
     object ["type" .= ("movePointer" :: String), "bounds" .= bounds, "focus" .= focus]
+  ShowPrompt r ->
+    object [ "type" .= ("prompt" :: String)
+           , "id" .= prId r
+           , "text" .= prLabel r
+           , "initial" .= prInitial r
+           , "completions" .= prCompletions r
+           , "history" .= prHistory r
+           , "position" .= positionJSON (prPosition r)
+           , "height" .= prHeight r
+           , "font" .= prFont r
+           , "bgColor" .= prBgColor r
+           , "fgColor" .= prFgColor r
+           , "borderColor" .= prBorderColor r
+           , "borderWidth" .= prBorderWidth r
+           , "caseSensitive" .= prCaseSensitive r ]
   where named n = object ["type" .= ("command" :: String),"name" .= (n :: String)]
+
+-- | The on-screen placement of a prompt, as the helper reads it. The
+--   fractions go as plain numbers: aeson would otherwise serialize a
+--   Rational as a numerator/denominator object.
+positionJSON :: XPPosition -> Value
+positionJSON Top = object ["kind" .= ("top" :: String)]
+positionJSON Bottom = object ["kind" .= ("bottom" :: String)]
+positionJSON (CenteredAt y w) =
+  object [ "kind" .= ("centered" :: String)
+         , "centerY" .= (fromRational y :: Double)
+         , "width" .= (fromRational w :: Double) ]

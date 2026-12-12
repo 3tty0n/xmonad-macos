@@ -28,6 +28,8 @@ passes it) because it creates and closes fixture windows. The fixture supports:
 - delayed minimize and explicit unminimize;
 - an accessory (`LSUIElement`) mode;
 - `hang N` to block its main thread while other apps must keep working;
+- `post-key` chords (US digits, letters, Space, Return, Escape) for driving
+  bindings and prompts;
 - `move-to-screen N` placement, and a state file reporting every screen's
   frame, scale factor and main display.
 
@@ -44,6 +46,40 @@ display hotplug or mixed Retina.
 
 ## Recorded results
 
+- 2026-12-12: XMonad.Prompt ported (`XMonad.Prompt`, `Prompt.Shell`,
+  `Prompt.Workspace`, `Prompt.Input`), with the DynamicWorkspaces prompt entry
+  points and WindowGo's `raiseBrowser`/`raiseEditor`. The engine computes the
+  completion and history lists once and sends one `prompt` message; the helper
+  shows an NSPanel, owns Tab/Shift-Tab cycling, history arrows and the cancel
+  keys, and answers with `promptResult`. `make check` passed: the core tests
+  (new prompt plumbing, wire-shape, completion/util and history cases) and the
+  NDJSON integration; `make check`'s portable tier grew to 571 Swift checks
+  (prompt decoding, colour/font/frame/completion/history policy) and 615
+  static checks. `scripts/build-native.sh` built and signed the helper, and
+  the user's `~/.xmonad/xmonad.hs` still compiles against the new library.
+  **Desktop run:** `make install`, then
+  `python3 tests/ax_harness.py --allow-desktop --native-spaces` passed on
+  macOS 26.6.2 (25G83, arm64, GHC 9.12.3, cabal 3.18.1.0, Swift 6.2, one
+  3840x2160 display, 9 user Spaces): fullscreen round trip, cross-Space
+  move and back, and view switch and back, with the fixture window
+  unminimized and not WM-hidden. `xmonadctl self-test` returned every
+  check true with a standard window focused. The run corrected two harness
+  assumptions: the helper sends no snapshot while the fullscreen Space is
+  active (check `status.json` and the fixture's own frames instead), and a
+  scan only sees the Space on screen. A bridged `M-S-n` moved the window
+  without following it with the view; the harness prints the tag it
+  observed.
+  **Prompt UI (live):** Option+Control+R opened the bottom panel with the
+  `Run:` label and took the keyboard; Return submitted the typed text to
+  `spawn` (`/bin/sh` ran the IME-converted string), Up recalled it, Esc and
+  Ctrl-G cancelled, focus returned to the previous app, and
+  Control+Option+Command+Escape paused the session, closed the panel, and
+  resumed cleanly. The live run found two helper bugs, both fixed here: the
+  borderless panel could not become key (keys leaked to the previous app)
+  and the prompt label was never drawn. The panel now grows to the font's
+  line box when the configured height is smaller than AppKit needs. Tab
+  cycling was not exercised live because this binding uses `inputPrompt`
+  (empty completions); the core and portable tests cover the policy.
 - 2026-12-11: native Space switch latency investigation (A1), read-only
   probes plus controlled chord experiments on this machine (macOS 26.6.2,
   arm64, single display, 9 user Spaces). Measured: a clean Control-`n` chord
@@ -275,7 +311,7 @@ display and Stage Manager off. TCC permission requires interactive consent.
 | Space switch / display wake | Rejects stale plans; preserves surviving workspace state |
 | `nativeSpaces = True` + trackpad Space switch | The display shows that Space's bound workspace; windows on the old Space stay put, with no unminimize animation |
 | `nativeSpaces` + `M-2` / `M-1` | Forwards Control-2/1; the view switch completes; with the shortcut disabled the log says so and the view returns after ~3s |
-| `nativeSpaces` + `M-S-2` | The window physically moves to the target Space and the view follows; if the bridge fails it returns after ~3s and bridge.log names the reason |
+| `nativeSpaces` + `M-S-2` | The window physically moves to the target Space; the view stays on the source Space (standard `shiftWindow`); if the bridge fails it returns after ~3s and bridge.log names the reason |
 | `nativeSpaces` + fullscreen Space | Tiling is suspended while the fullscreen Space is active and resumes on return |
 | `tilingOnly = True` + trackpad Space switch | The new Space's visible windows are tiled; the old Space's windows vanish from the layout with no Dock item and no hide |
 | `tilingOnly` + `M-2` / `M-S-2` | Refused and logged; the screen/window stays on its display's workspace |
@@ -286,6 +322,7 @@ display and Stage Manager off. TCC permission requires interactive consent.
 | `fullSpaces` + `createSpace` / `destroyCurrentSpace` | The Space appears/disappears in Mission Control and the next snapshot |
 | Native full-screen | Suspends tiling |
 | Temporary AX timeout | Does not re-adopt known windows or change their stack/workspace |
+| `shellPrompt` / `inputPrompt` + `?+` | The panel appears where the config says; Tab / Shift-Tab cycle the matches, Up/Down walk the history, Esc / Ctrl-G / Ctrl-[ cancel, Return runs the action; keyboard focus returns to the app that had it; the emergency stop still pauses while the prompt is open |
 
 Debug with `xmonad log`, `doctor` and `dump`. Logs/dumps are private and may
 contain titles; redact them before sharing.

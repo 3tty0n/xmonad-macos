@@ -212,6 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private let keyboard = KeyboardTap()
   private let pointer = PointerTap()
   private let border = BorderOverlay()
+  private let prompt = PromptController()
   private var hoverWid: UInt64?
   private let relay = NotificationRelay()
   private var store: AXStore!
@@ -364,6 +365,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       self?.updateKeyState()
     }
     pointer.onFailure = { [weak self] problem in self?.pause(reason: problem) }
+    // The prompt answers the engine once, with its id and the typed text;
+    // while it is open the keyboard tap passes everything through.
+    prompt.onOpenChanged = { [weak self] open in self?.keyboard.setPromptMode(open) }
+    prompt.onResult = { [weak self] id, text in
+      guard let self = self else { return }
+      var event: [String: Any] = ["type": "promptResult", "id": id]
+      if let text = text { event["text"] = text }
+      self.sendObject(event)
+    }
     DistributedNotificationCenter.default().addObserver(
       self, selector: #selector(receivedCommand(_:)),
       name: commandNotification, object: String(getuid()))
@@ -760,6 +770,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     configured = false
     keyboard.setEnabled(false)
     pointer.setEnabled(false)
+    prompt.close()
     let old = child
     child = nil
     if let h = input { try? h.close() }
@@ -989,6 +1000,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       case "pause": pause(reason: "Paused by xmonad.hs")
       default: pause(reason: "Unknown engine command: \(name)")
       }
+    case .prompt(let request):
+      handlePrompt(request)
     case .movePointer(let bounds, let focus):
       if dryRun {
         logMessage("DRY-RUN ignored movePointer")
@@ -997,6 +1010,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
     case .pong: break
     }
+  }
+  private func handlePrompt(_ request: PromptRequest) {
+    if dryRun {
+      logMessage("DRY-RUN ignored prompt: \(request.text)")
+      return
+    }
+    // A prompt before the configure handshake, or after the engine is gone,
+    // has nobody to answer it; the engine drops unmatched ids anyway.
+    guard running, configured else { return }
+    prompt.show(request)
   }
   private func resetPointerCoalescer() {
     pointerPendingPoint = nil
@@ -1715,6 +1738,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     resetPointerCoalescer()
     borderPin = nil
     border.hide()
+    // A prompt cannot outlive its session: the engine will not read the
+    // answer, and a new engine starts with no pending prompt.
+    prompt.close()
     stopEngine()
     setStatus(reason)
     logMessage(reason)

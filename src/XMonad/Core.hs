@@ -85,10 +85,40 @@ data XConfig l = XConfig
   }
 data XConf = XConf { config :: XConfig Layout }
 
+-- | Where a prompt appears on screen. XMonad.Prompt re-exports it; the wire
+-- encoding lives in XMonad.MacOS.Protocol.
+data XPPosition = Top
+                | Bottom
+                -- ^ Horizontally centred at the given fraction of the screen
+                -- width, vertically at the fraction of the screen height.
+                | CenteredAt { xpCenterY :: Rational
+                             , xpWidth :: Rational }
+                deriving (Show, Read, Eq)
+-- | One prompt for the helper to show: the label and initial text, the
+-- completion and history lists computed once when the prompt opened, and the
+-- appearance the config asked for. The helper answers with a promptResult
+-- event carrying the same id and the text, or no text on cancel.
+data PromptRequest = PromptRequest
+  { prId :: Int
+  , prLabel :: String
+  , prInitial :: String
+  , prCompletions :: [String]
+  , prHistory :: [String]  -- ^ Newest first.
+  , prPosition :: XPPosition
+  , prHeight :: Int
+  , prFont :: String
+  , prBgColor :: String
+  , prFgColor :: String
+  , prBorderColor :: String
+  , prBorderWidth :: Int
+  , prCaseSensitive :: Bool
+  } deriving (Eq, Show)
+
 data NativeCommand = Close Window | Reload | Recompile | Quit | TogglePause | GrabKeyboard
   | MovePointer Rectangle Rectangle  -- ^ clip the pointer into this box, unless it is on this window
   | CreateSpace
   | DestroySpace SpaceId
+  | ShowPrompt PromptRequest
   deriving (Eq, Show)
 -- Everything policy knows: the window set, the last observation of the world,
 -- and what the helper still has to be told.
@@ -120,6 +150,11 @@ data XState = XState
   -- A submap waiting for its next stroke. The helper grabs exactly one key
   -- for it, so a stroke that arrives ungrabbed means the grab is gone.
   , keyGrab :: Maybe ((KeyMask,KeySym) -> X ())
+  -- A prompt the helper is showing: its id and the continuation to resume
+  -- with the text the user typed. The helper owns the input UI, so nothing
+  -- else is sent while this is set; a second prompt replaces it. Cancel
+  -- simply drops the continuation.
+  , pendingPrompt :: Maybe (Int, String -> X ())
   , commands :: [NativeCommand]
   -- Keyed by the value's type; a Left is a persisted value not yet read back.
   , extensibleState :: M.Map String (Either String StateExtension)
