@@ -1149,6 +1149,24 @@ import Foundation
       onScreen: nil, readsReady: false, hiddenGrace: grace, screenGrace: grace,
       now: 0, onActiveSpace: false)
     check(!gone.retained, "an unread inactive-Space window is not invented")
+    let proof = windowVisibilityDecision(
+      known: false, owned: false, orphaned: false, minimized: false, hidden: false,
+      onScreen: nil, readsReady: false, hiddenGrace: grace, screenGrace: grace,
+      now: 0, onActiveSpace: false, spaceProof: true)
+    check(proof.retained && !proof.actionable && proof.reason == "native-space-inactive",
+          "proved Space membership retains an inactive-Space window across an emptied window list")
+    let proofHidden = windowVisibilityDecision(
+      known: false, owned: false, orphaned: false, minimized: false, hidden: true,
+      onScreen: nil, readsReady: false, hiddenGrace: grace, screenGrace: grace,
+      now: 0, onActiveSpace: false, spaceProof: true)
+    check(!proofHidden.retained,
+          "membership proof does not retain a window of a hidden app")
+    let proofMini = windowVisibilityDecision(
+      known: false, owned: false, orphaned: false, minimized: true, hidden: false,
+      onScreen: nil, readsReady: false, hiddenGrace: grace, screenGrace: grace,
+      now: 0, onActiveSpace: false, spaceProof: true)
+    check(!proofMini.retained,
+          "membership proof does not retain a user-minimized window")
     let mini = windowVisibilityDecision(
       known: true, owned: false, orphaned: false, minimized: true, hidden: false,
       onScreen: nil, readsReady: true, hiddenGrace: grace, screenGrace: grace,

@@ -272,6 +272,15 @@ struct VisibilityDecision {
 // Owned hides retain their identity without CG presence: absence is expected
 // after parking/minimizing. Neither ownership nor retention permits ambiguous
 // PID/frame mutations, or mutations after failed CG/app/critical AX reads.
+// `spaceProof` is true when this generation's Space membership query proved
+// the window still exists on some Space. Membership outlives the previous
+// snapshot's window list, so a window on an inactive Space survives a Space
+// switch even when the snapshot it was in has been emptied: the epoch bump
+// clears the previous window list, AX does not enumerate windows on an
+// inactive Space, and neither `known` nor `readsReady` can be true for one.
+// Without this proof the window leaves the snapshot, the engine's retention
+// grace runs out, and returning to its Space re-admits it as a new window:
+// its workspace configuration is cleared and re-tiled.
 func windowVisibilityDecision(known: Bool, owned: Bool, orphaned: Bool,
                               minimized: Bool, hidden: Bool?, onScreen: Bool?,
                               readsReady: Bool, hiddenGrace: VisibilityGrace,
@@ -279,6 +288,7 @@ func windowVisibilityDecision(known: Bool, owned: Bool, orphaned: Bool,
                               ambiguous: Bool = false,
                               unresponsive: Bool = false,
                               onActiveSpace: Bool? = nil,
+                              spaceProof: Bool = false,
                               immediate: Bool = false) -> VisibilityDecision {
   if minimized && !owned {
     return VisibilityDecision(retained: false, actionable: false, reason: "user-minimized")
@@ -300,7 +310,7 @@ func windowVisibilityDecision(known: Bool, owned: Bool, orphaned: Bool,
   if let onActiveSpace = onActiveSpace {
     let hiddenOK = hidden == false
     if !onActiveSpace {
-      let retained = hidden != true && (known || readsReady)
+      let retained = hidden != true && (known || readsReady || spaceProof)
       return VisibilityDecision(
         retained: retained, actionable: false,
         reason: retained ? "native-space-inactive" : "app-hidden")

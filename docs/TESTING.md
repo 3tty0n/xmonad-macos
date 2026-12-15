@@ -46,6 +46,33 @@ display hotplug or mixed Retina.
 
 ## Recorded results
 
+- 2026-12-15: workspace-configuration fix for native Spaces. Returning from
+  another workspace to the original one sometimes cleared the old workspace's
+  window arrangement and re-tiled it. Cause: a Space switch bumps the epoch,
+  and `invalidate` empties the helper's previous window list; AX does not
+  enumerate windows on an inactive Space, so the retention decision for one
+  (`known || readsReady`) could never be true again while the user stayed
+  away. The old Space's windows left the snapshot, the engine's three-
+  generation retention grace ran out, and the way back re-admitted them as
+  new windows: stack order, focus and any layout state reset. "Rarely" was
+  how long the user stayed away before four scans passed. `spaceProof` now
+  retains an inactive-Space window whenever the membership query proved it
+  exists on some Space (a closed window keeps empty membership, and a hidden
+  app or a user-minimized window still leaves management). `make check`
+  passed (574 portable Swift checks, 615 static checks, `core-tests`, NDJSON
+  integration) on macOS 26.6.2 (25G83, arm64, GHC 9.12.3, cabal 3.18.1.0,
+  Swift 6.4.2). New coverage: three `WireTests.swift` decision checks and a
+  `SpaceTests.hs` regression (an epoch-bump snapshot that misses a window
+  keeps it unconfirmed; its stack survives the way back). **Desktop run:**
+  `make build`, `make install` and `xmonad self-test` against the user's
+  `~/.xmonad/xmonad.hs` (`nativeSpaces = True`), then a real M-2 switch away
+  (Space 1542 -> 1540) and back with Safari and Ghostty windows: bridge.log
+  shows the old Space's windows re-entering as `native-space-inactive` right
+  after the epoch bump instead of leaving the snapshot, no `left snapshot`
+  line while away, and the return plan re-places workspace "1" in its
+  original order (`P182/182:2/2:1:1:1,2`, the same frames as the pre-switch
+  plan). `make ax-test` passed (multi-display check skipped: single display).
+  Not verified: a multi-display Space round trip.
 - 2026-12-15: Full-layout focus fix. `windowGo`/`windowSwap` went dead when
   every window shared one rectangle: Full places the whole workspace on the
   screen, and the line and side strategies need a far edge behind a near

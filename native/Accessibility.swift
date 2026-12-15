@@ -1220,6 +1220,13 @@ final class AXStore {
         ambiguous: isAmbiguous,
         unresponsive: unresponsivePIDs.contains(r.descriptor.pid),
         onActiveSpace: onActiveNativeSpace ?? (nativeReadIncomplete ? false : nil),
+        // A non-empty Space membership proves the window exists on some
+        // Space; an empty one (a closed window) leaves it nil. This keeps a
+        // window on an inactive Space in the snapshot across a Space switch,
+        // when the previous window list was emptied and AX no longer
+        // enumerates the window, so the engine keeps its workspace instead of
+        // dropping it and re-tiling it as new on the way back.
+        spaceProof: r.nativeSpace != nil,
         immediate: tilingOnly)
       r.visibilityReason = decision.reason
       guard decision.retained else {

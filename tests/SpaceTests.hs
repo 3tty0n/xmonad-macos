@@ -398,3 +398,31 @@ runSpaceTests = do
             (windowInfo s1) oldCheckpoint of
        Right _ -> True
        Left _ -> False)
+
+  -- A Space switch empties the helper's previous window list, and AX no
+  -- longer enumerates the windows on the old Space. Their Space membership
+  -- keeps them in the snapshot, but the generations right after the bump can
+  -- still miss them while the world settles. The engine must keep the old
+  -- workspace's windows, with their stack, until they are observed again --
+  -- not drop them and re-tile them as new on the way back.
+  let epochSnap g ep cur ws = Snapshot g ep [DisplayInfo 10 screen] ws (Just 2) Nothing
+        True (Just (spaces cur))
+      stackOf tag ws' = W.integrate' . W.stack . head $
+        filter ((== tag) . W.tag) (W.workspaces ws')
+      before = [3, 2, 1 :: Window]
+  (_, sw0) <- runX conf st0
+    (reconcile (snap 1 900 [wi 1 (Just 900), wi 2 (Just 900), wi 3 (Just 900)]))
+  check "the workspace stacks its windows in admission order"
+    (stackOf "1" (windowset sw0) == before)
+  (_, sw1) <- runX conf sw0
+    (reconcile (epochSnap 2 2 901 [wi 2 (Just 900)]))
+  check "a window the switch generation misses stays unconfirmed, not gone"
+    (M.member 1 (unconfirmed sw1) && M.member 3 (unconfirmed sw1)
+       && W.member 1 (windowset sw1) && W.member 3 (windowset sw1))
+  (_, sw2) <- runX conf sw1
+    (reconcile (epochSnap 3 2 901
+        [wi 1 (Just 900), wi 2 (Just 900), wi 3 (Just 900)]))
+  check "the windows of the switched-away Space keep their stack"
+    (stackOf "1" (windowset sw2) == before)
+  check "and are no longer unconfirmed"
+    (not (M.member 1 (unconfirmed sw2)) && not (M.member 3 (unconfirmed sw2)))
