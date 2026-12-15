@@ -847,6 +847,12 @@ navFloating = navTiles
   , windowInfo = M.adjust (\i -> i {frame = Rectangle 0 600 320 200}) 3
                          (windowInfo navTiles) }
 
+-- The same three windows on one frame, as Full would place them.
+navFull :: XState
+navFull = navTiles
+  { windowInfo = M.map (\i -> i {frame = Rectangle 0 24 1000 900})
+                       (windowInfo navTiles) }
+
 tiledOrder :: XState -> [Window]
 tiledOrder = W.integrate' . W.stack . W.workspace . W.current . windowset
 
@@ -896,6 +902,22 @@ testDirectionalNavigation = do
   (_,unreported) <- runX conf gone (windowGo R False >> windowGo R False)
   check "a window the helper stopped reporting drops off the navigation graph"
     (focusedWindow unreported==Just 2)
+  (_,full) <- runX conf navFull (windowGo D False)
+  check "windowGo D moves under Full, where every window shares one frame"
+    (focusedWindow full==Just 3)
+  (_,cycled) <- runX conf navFull (windowGo D False >> windowGo D False >> windowGo D False)
+  check "windowGo walks the whole stack under Full"
+    (focusedWindow cycled==Just 1)
+  (_,back) <- runX conf cycled (windowGo U False)
+  check "windowGo U walks the stack back under Full"
+    (focusedWindow back==Just 2)
+  (_,upEdge) <- runX conf navFull (windowGo U False)
+  check "windowGo U wraps to the far end of the stack under Full"
+    (focusedWindow upEdge==Just 2)
+  (_,swappedFull) <- runX conf navFull (windowSwap D False)
+  check "windowSwap exchanges neighbours under Full"
+    (tiledOrder swappedFull==map (\w -> if w==1 then 3 else if w==3 then 1 else w)
+                                  (tiledOrder navFull))
 
 testLoggers :: IO ()
 testLoggers = do

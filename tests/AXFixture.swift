@@ -61,6 +61,7 @@ let fixtureKeyCodes: [String: CGKeyCode] = [
   "h": 4, "j": 38, "k": 40, "l": 37, "z": 6, "x": 7, "c": 8, "v": 9,
   "b": 11, "n": 45, "m": 46,
   "escape": 53, "return": 36, "space": 49,
+  "left": 123, "right": 124, "down": 125, "up": 126,
 ]
 let fixtureModifierKeys: [String: (code: CGKeyCode, flag: CGEventFlags)] = [
   "shift": (56, .maskShift), "control": (59, .maskControl),

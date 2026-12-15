@@ -58,6 +58,21 @@ def run(engine: str) -> None:
                 # Full hides nothing: the floating window 1 stays visible too.
                 assert plan['hide'] == [], plan
                 assert sorted(x['wid'] for x in plan['frames']) == [1, 2], plan
+                # Sink window 1 back so both windows are tiled; under Full the
+                # stack order is the only thing that tells them apart.
+                plan = send({'type': 'pointerFocus', 'wid': 1})
+                assert plan['focus'] == 1, plan
+                plan = key(ord('f'))
+                assert plan['focus'] == 1, plan
+                plan = key(0xff54)
+                assert plan['focus'] == 2, plan
+                plan = key(0xff54)
+                assert plan['focus'] == 1, plan
+                plan = key(ord('f'))
+                assert plan['focus'] == 1, plan
+                assert 1 in plan['floating'], plan
+                plan = send({'type': 'pointerFocus', 'wid': 2})
+                assert plan['focus'] == 2, plan
         assert seen, 'NextLayout did not change the layout'
         assert plan['layout'] == first, ('NextLayout did not wrap', plan)
         plan = key(ord('2')); assert plan['workspace'] == '2' and sorted(plan['hide']) == [1,2]

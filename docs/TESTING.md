@@ -28,8 +28,8 @@ passes it) because it creates and closes fixture windows. The fixture supports:
 - delayed minimize and explicit unminimize;
 - an accessory (`LSUIElement`) mode;
 - `hang N` to block its main thread while other apps must keep working;
-- `post-key` chords (US digits, letters, Space, Return, Escape) for driving
-  bindings and prompts;
+- `post-key` chords (US digits, letters, the arrow keys, Space, Return,
+  Escape) for driving bindings and prompts;
 - `move-to-screen N` placement, and a state file reporting every screen's
   frame, scale factor and main display.
 
@@ -46,6 +46,28 @@ display hotplug or mixed Retina.
 
 ## Recorded results
 
+- 2026-12-15: Full-layout focus fix. `windowGo`/`windowSwap` went dead when
+  every window shared one rectangle: Full places the whole workspace on the
+  screen, and the line and side strategies need a far edge behind a near
+  edge, so no candidate survived and M-`<arrow>` never moved focus. Two
+  windows of one browser under Full kept focus on whichever window already
+  had it. `XMonad.Actions.Navigation2D` now falls back to stack order when
+  the geometric strategies find nothing and the focused window shares its
+  rectangle with others: D/R take the next window, U/L the one before, and
+  the walk wraps like `focusDown`/`focusUp`. Only windows in the same
+  rectangle take part, so a full-height row still answers "nothing above".
+  `make check` passed (571 portable Swift checks, 615 static checks,
+  `core-tests`, NDJSON integration) on macOS 26.6.2 (25G83, arm64, GHC
+  9.12.3, cabal 3.18.1.0, Swift 6.4.2). New coverage: `CoreTests.hs`
+  `navFull` (D/U cycle the stack, swap exchanges neighbours under one frame)
+  and the integration Full branch (sink, M-`<Down>` carries focus between
+  the two windows and back). **Desktop run:** `make build` and `make
+  install` against the user's `~/.xmonad/xmonad.hs`, then a two-window
+  AXFixture on the real desktop: under Full both windows report the same
+  full frame, and posted Option-`<Down>` chords moved the observed focus
+  through the whole stack, reaching both windows of the same app. Before the
+  fix the same chords left the focus untouched, both from a policy-level
+  probe of the compiled engine and on the desktop.
 - 2026-12-12: XMonad.Prompt ported (`XMonad.Prompt`, `Prompt.Shell`,
   `Prompt.Workspace`, `Prompt.Input`), with the DynamicWorkspaces prompt entry
   points and WindowGo's `raiseBrowser`/`raiseEditor`. The engine computes the

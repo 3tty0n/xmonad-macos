@@ -226,12 +226,31 @@ doTiledNavigation :: Navigation2DConfig -> Direction2D -> (Window -> WindowSet -
                   -> WinRect -> [WinRect] -> WindowSet -> WindowSet
 doTiledNavigation conf dir act cur winrects winset
   | Just w <- runNav nav dir cur winrects = act w winset
+  | Just w <- stackNeighbour dir cur winrects = act w winset
   | otherwise = winset
   where
     -- Every visible layout may name its own strategy; the most general wins.
     nav = maximum $ map (\d -> fromMaybe (defaultTiledNavigation conf)
                                     (L.lookup d (layoutNavigation conf)))
                         [ description (W.layout (W.workspace sc)) | sc <- W.screens winset ]
+
+-- | Full places every window on one rectangle, where the line and side
+-- strategies have no candidate; the stack order carries focus instead,
+-- cycling like focusDown and focusUp. Only windows sharing the rectangle
+-- take part, so a full-height row still answers "nothing above".
+stackNeighbour :: Direction2D -> WinRect -> [WinRect] -> Maybe Window
+stackNeighbour dir (cur,rect) winrects =
+  let peers = L.nub [ w | (w,r) <- winrects, r == rect ]
+      n = length peers
+      idx = maybe 0 id (L.elemIndex cur peers)
+      step = case dir of
+               D -> 1
+               R -> 1
+               U -> -1
+               L -> -1
+  in if n > 1
+       then Just (peers !! ((idx + step) `mod` n))
+       else Nothing
 
 doFloatNavigation :: Navigation2DConfig -> Direction2D -> (Window -> WindowSet -> WindowSet)
                   -> WinRect -> [WinRect] -> WindowSet -> WindowSet

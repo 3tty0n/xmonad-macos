@@ -50,7 +50,7 @@ the same names.
 | `Actions.CycleWS` | `WSType`, `doTo`, `findWorkspace`; no `nextScreen` / `swapNextScreen`; use `PhysicalScreens` or `OnScreen` |
 | `Actions.CycleRecentWS` | `recentWS`, `unView`, toggle functions; no held-modifier `cycleRecentWS` / `cycleRecentNonEmptyWS` / `cycleWindowSets` |
 | `Actions.DynamicWorkspaces` | Add / append / remove / rename workspaces, the workspace index map, and the prompt entry points `withWorkspace`, `selectWorkspace`, `renameWorkspace`, `addWorkspacePrompt` and `appendWorkspacePrompt`, on top of the ported `XMonad.Prompt` |
-| `Actions.Navigation2D` | Line/center/side strategies, window/screen navigation and swaps, `switchLayer`; observed rectangles, no layout modifier. No unmapped-window rectangles or Prompt integration |
+| `Actions.Navigation2D` | Line/center/side strategies, window/screen navigation and swaps, `switchLayer`; observed rectangles, no layout modifier. When every window shares one rectangle (Full), the stack order carries focus instead of going dead. No unmapped-window rectangles or Prompt integration |
 | `Actions.GroupNavigation` | Query-based navigation and `historyHook`; history persists through `ExtensibleState`, without `deepseq` |
 | `Actions.UpdatePointer` | `updatePointer refPos ratio` in `logHook`; observed geometry, no warp inside the focused window or during mod-drag. Requires the matching helper |
 | `Util.WorkspaceCompare` | Index/tag/physical-position sorts; no `ScreenComparator` or physical-rule variants |
