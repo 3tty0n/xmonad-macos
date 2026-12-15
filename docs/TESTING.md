@@ -36,6 +36,15 @@ accessory float path, plus per-screen association with two or more displays
 The dated log of what has actually been executed lives in this file's git history.
 Recent entries:
 
+- 2026-12-15: the sleep/lock fix. A locked screen degrades the session's AX
+  window elements, so a scan on it reads the world as empty and every window
+  loses its workspace: the scan now holds while `CGSSessionScreenIsLocked`,
+  the visibility graces reset on wake instead of spanning the sleep, the last
+  CGWindowID survives a failed `_AXUIElementGetWindow`, and the engine
+  remembers each window's last workspace so a re-admitted window returns there
+  instead of joining the workspace in view. Desktop-verified: the screen locked
+  at sleep, the scan held, and on unlock the windows were re-adopted onto their
+  bound workspaces with no stray bundling.
 - 2026-12-15: the native Spaces workspace fix (`spaceProof` retains an
   inactive-Space window across a Space switch) and the Full-layout focus fix
   (`Navigation2D` falls back to stack order under Full).

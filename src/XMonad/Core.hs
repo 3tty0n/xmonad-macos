@@ -176,6 +176,11 @@ data XState = XState
   -- Option C: a cross-Space window move asked of the external backend, with
   -- the instant after which a failed move is reverted.
   , spaceMovePending :: M.Map Window (SpaceId, UTCTime)
+  -- The last workspace each window the engine ever saw was on. A window the
+  -- helper drops during a sleep/wake settle and re-admits later returns here
+  -- instead of landing on the workspace in view. Live windows replace their
+  -- entry each pass; windows that left the set keep theirs.
+  , lastMembership :: M.Map Window WorkspaceId
   }
 -- Upstream's extensible state, as used by XMonad.Util.ExtensibleState.
 class Typeable a => ExtensionClass a where

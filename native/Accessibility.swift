@@ -564,7 +564,18 @@ final class AXStore {
   private func processIsGone(_ pid: pid_t) -> Bool {
     kill(pid, 0) == -1 && errno == ESRCH
   }
-  func displaysWoke() { wokeAt = Date() }
+  func displaysWoke() {
+    wokeAt = Date()
+    // The first scan after the hold sees stale WindowServer evidence, and a
+    // grace whose negative span covers the whole sleep would expire on it.
+    // Reset the graces so known windows are judged by fresh reads, not by the
+    // sleep itself; their workspace then survives the settle instead of being
+    // re-admitted onto the workspace in view.
+    for r in records.values {
+      r.screenGrace.reset()
+      r.hiddenGrace.reset()
+    }
+  }
   // The grace runs from the later of the element's death and the last wake:
   // displays that sleep again immediately, as they do when a wake is only the
   // machine stirring, must not spend it, because the replacement elements
@@ -960,9 +971,12 @@ final class AXStore {
         r.awaitsReplacement = false
         if nativeCapable {
           // Same element, same CGWindowID for its lifetime. A failed read
-          // clears it rather than attaching a stale identity to a recycled
-          // element; the public PID+frame path still covers this scan.
-          r.cgWindowID = nativeSpaceReader.windowID(for: e)
+          // keeps the last identity rather than attaching a stale one to a
+          // recycled element; the public PID+frame path still covers this
+          // scan. Clearing it here would also drop the window's Space
+          // membership below, and a re-admitted window without membership
+          // lands on the workspace in view.
+          r.cgWindowID = nativeSpaceReader.windowID(for: e) ?? r.cgWindowID
         }
         if let mini = batch?.minimized {
           minimizedReads[r.wid] = mini

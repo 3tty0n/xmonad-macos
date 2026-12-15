@@ -1278,6 +1278,16 @@ import Foundation
     }
     screen.observe(false, at: 1.6)
     check(!decide(1.6).retained, "sustained mismatch excludes after elapsed grace")
+    // A sleep/wake hold: the negative span across the hold is not evidence
+    // about the window. The wake resets the grace, so the first post-wake
+    // read judges a known window on its own instead of the sleep itself.
+    screen.reset()
+    screen.observe(false, at: 100)
+    screen.observe(false, at: 460)
+    check(!decide(460).retained, "a grace spanning a sleep expires on its own")
+    screen.reset()
+    screen.observe(false, at: 460)
+    check(decide(460).retained, "a reset grace retains a known window after wake")
     screen.observe(true, at: 1.7)
     check(decide(1.7, visible: true).actionable, "positive visibility resets grace")
     screen.observe(false, at: 1.8)

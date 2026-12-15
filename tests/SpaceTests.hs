@@ -426,3 +426,32 @@ runSpaceTests = do
     (stackOf "1" (windowset sw2) == before)
   check "and are no longer unconfirmed"
     (not (M.member 1 (unconfirmed sw2)) && not (M.member 3 (unconfirmed sw2)))
+
+  -- A sleep/wake settle can drop a window from the snapshot for longer than
+  -- the retention grace, and its Space read may not be ready when it comes
+  -- back. It must return to the workspace it was last on, not to the one in
+  -- view: the engine remembers every window's last workspace.
+  let wakeSnap g cur ws = Snapshot g 1 [DisplayInfo 10 screen] ws (Just 2) Nothing
+        True (Just (spaces cur))
+  (_, wk0) <- runX conf st0
+    (reconcile (snap 1 900 [wi 1 (Just 900), wi 2 (Just 901), wi 3 (Just 901)]))
+  check "the engine remembers each window's last workspace"
+    (lastMembership wk0 == M.fromList [(1, "1"), (2, "2"), (3, "2")])
+  -- Window 2 goes missing at generation 2 and stays missing past the grace.
+  (_, wk1) <- runX conf wk0 (reconcile (wakeSnap 2 901 [wi 1 (Just 900), wi 3 (Just 901)]))
+  (_, wk2) <- runX conf wk1 (reconcile (wakeSnap 3 901 [wi 1 (Just 900), wi 3 (Just 901)]))
+  (_, wk3) <- runX conf wk2 (reconcile (wakeSnap 4 901 [wi 1 (Just 900), wi 3 (Just 901)]))
+  (_, wk4) <- runX conf wk3 (reconcile (wakeSnap 5 901 [wi 1 (Just 900), wi 3 (Just 901)]))
+  (_, wk5) <- runX conf wk4 (reconcile (wakeSnap 6 901 [wi 1 (Just 900), wi 3 (Just 901)]))
+  check "a window missed past the retention grace leaves the window set"
+    (not (W.member 2 (windowset wk5)))
+  -- The user switches back to the first Space; window 2 comes back with its
+  -- Space read not ready, on the workspace in view. It must return to the
+  -- workspace it was last on, not join the one in view.
+  (_, wk6) <- runX conf wk5
+    (reconcile (wakeSnap 7 900 [wi 1 (Just 900), wi 2 Nothing, wi 3 (Just 901)]))
+  check "the re-admitted window returns to its remembered workspace"
+    (W.findTag 2 (windowset wk6) == Just "2"
+      && W.currentTag (windowset wk6) == "1")
+  check "the remembered workspace survives the re-admission"
+    (lastMembership wk6 == M.fromList [(1, "1"), (2, "2"), (3, "2")])

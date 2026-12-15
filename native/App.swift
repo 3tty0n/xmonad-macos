@@ -83,6 +83,13 @@ func descriptors(keeping known: Set<pid_t> = []) -> [AppDescriptor] {
       hidden: app.isHidden, accessory: accessory)
   }
 }
+// The lock screen (CGSSessionScreenIsLocked) replaces the session's window
+// elements with degraded ones: a scan on it reports a world with no windows
+// and drops every workspace. The scan holds on it instead, like the empty
+// application list right after a wake.
+func screenIsLocked() -> Bool {
+  (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Int == 1
+}
 func displayInfo() -> [DisplayInfo] {
   let screens = NSScreen.screens
   let primaryID = Int(CGMainDisplayID())
@@ -264,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   // applications, unreadable frames, windows the window server has not
   // placed yet. Acting on that is what loses the workspace assignments.
   private var settledAt = Date.distantPast
+  private var lastLockedDiagAt = Date.distantPast
   private var lastSnapshot: Snapshot?
   // Front-to-back on-screen order from the last scan, for clipping borders.
   private var lastStack: [StackEntry] = []
@@ -1282,6 +1290,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     guard Date() >= settledAt else { return }
     let displays = displayInfo()
     guard !displays.isEmpty else { return }
+    // The lock screen degrades the session's window elements; scanning on it
+    // would report a world with no windows and drop every workspace. Hold and
+    // let the next poll retry until the screen unlocks.
+    guard !screenIsLocked() else {
+      if Date().timeIntervalSince(lastLockedDiagAt) > 30 {
+        lastLockedDiagAt = Date()
+        logMessage("Screen locked; holding scans until unlock")
+      }
+      return
+    }
     // An empty application list means the system is not answering yet,
     // as after a display wake. Scanning on it would report a world with no
     // windows in it.
@@ -1376,7 +1394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
   private func resumeScanning(_ reason: String) {
     settledAt = Date().addingTimeInterval(2)
-    store?.displaysWoke()
+    axQueue.async { [weak self] in self?.store?.displaysWoke() }
     logMessage("Scanning resumes in 2s: \(reason)")
     DispatchQueue.main.asyncAfter(deadline: .now() + 2.1) { [weak self] in self?.scheduleScan() }
   }

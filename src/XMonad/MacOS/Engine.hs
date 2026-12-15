@@ -39,7 +39,8 @@ initialState c ds = XState
   , borderOverrides=M.empty, keyGrab=Nothing, pendingPrompt=Nothing
   , commands=[], extensibleState=M.empty, menuBarText=Nothing
   , nativeSpacesOn=False, nativeSpaceWorld=Nothing
-  , spaceBindings=M.empty, spaceSwitchPending=M.empty, spaceMovePending=M.empty }
+  , spaceBindings=M.empty, spaceSwitchPending=M.empty, spaceMovePending=M.empty
+  , lastMembership=M.empty }
   where
     ds' = if null ds then [DisplayInfo 0 (Rectangle 0 0 1 1)] else ds
     configured = nub (filter (not . null) $ workspaces c)
@@ -197,6 +198,15 @@ reconcile snap = do
     pruneSpaceMoves b now observed
     followNativeSpaces b
   admitNewWindows c observed
+  -- Remember every window's last workspace, so one the helper drops during a
+  -- wake settle and re-admits later returns home instead of joining the
+  -- workspace in view. Windows that left the set keep their entry until the
+  -- engine itself forgets them.
+  modify $ \s -> s {lastMembership =
+    M.fromList [ (w, W.tag wspace)
+               | wspace <- W.workspaces (windowset s)
+               , w <- W.integrate' (W.stack wspace) ]
+    `M.union` lastMembership s}
   unless restarted $ announceChanges c previous observed
   -- A newly opened floating window taking native focus is user takeover.
   -- Do not keep retrying an older hotkey/hover request for the window behind
@@ -393,17 +403,23 @@ admitNewWindows c observed = forM_ (M.elems observed) $ \wi -> do
       tiling = tilingOnly c
       bound = tagForSpace (spaceBindings s) (windowSpace wi)
       tilingTag = M.lookup (onDisplay wi) (displayAffinity s)
+      -- The last workspace this window was on, from an earlier pass. A window
+      -- the helper dropped and re-admitted during a settle keeps its home
+      -- when its Space read is not ready, instead of joining the workspace in
+      -- view.
+      remembered = M.lookup w (lastMembership s)
   unless (W.member w (windowset s) || S.member w (ignoredWindows s)) $ do
     let ws = windowset s
         here = W.currentTag ws
         onDisplayTag = maybe here (W.tag . W.workspace) (screenFor wi ws)
         -- A window on a native Space joins the workspace bound to that
-        -- Space; when the read is uncertain, the display's workspace stays a
-        -- safe fallback for a window the user can actually see opening.
+        -- Space; when the read is uncertain, the workspace it was last on is
+        -- the better guess, and the display's workspace stays the fallback
+        -- for a window the user can actually see opening.
         target
-          | native = fromMaybe onDisplayTag bound
+          | native = fromMaybe onDisplayTag (bound <|> remembered)
           | tiling = fromMaybe onDisplayTag tilingTag
-          | otherwise = onDisplayTag
+          | otherwise = fromMaybe onDisplayTag remembered
     put s {windowset=
       if (native || tiling) && W.tagMember target ws
         then W.insertUpIn target w ws
@@ -508,9 +524,11 @@ reconcileSpaceMembership :: M.Map SpaceId WorkspaceId -> Bool -> UTCTime
 reconcileSpaceMembership bindings native now infos =
   forM_ (M.toList infos) $ \(w, wi) -> do
     s <- get
-    case windowSpace wi >>= (`M.lookup` bindings) of
-      Nothing -> pure ()
-      Just bound -> case W.findTag w (windowset s) of
+    -- A window the helper has not confirmed yet keeps its remembered
+    -- workspace until the observation is back; correcting it now would move
+    -- it on a read that may still be wrong.
+    case (windowSpace wi >>= (`M.lookup` bindings), M.member w (unconfirmed s)) of
+      (Just bound, False) -> case W.findTag w (windowset s) of
         Just from | from /= bound -> do
           let targetSpace = spaceForTag bindings from
               canMove = native && maybe False (`M.member` bindings) targetSpace
@@ -527,6 +545,7 @@ reconcileSpaceMembership bindings native now infos =
                      ++ "); this mode cannot move a window across native Spaces"
               modify $ \st -> st {windowset = W.shiftWin bound w (windowset st)}
         _ -> pure ()
+      (_, _) -> pure ()
 
 -- Drop move deadlines that succeeded or became irrelevant; keep a failed
 -- move until reconciliation has had a chance to revert it.

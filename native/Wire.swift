@@ -190,6 +190,16 @@ struct VisibilityGrace {
     negativeSeconds < negativeLimit
       && uncertainSince.map { max(0, now - $0) < uncertaintyLimit } != false
   }
+  // A sleep/wake reset. The negative span across the hold is not evidence
+  // about the window -- the WindowServer was down -- so the grace starts over
+  // at the first post-wake read instead of expiring on it.
+  mutating func reset() {
+    negativeSeconds = 0
+    negativeReads = 0
+    uncertainSince = nil
+    previousAt = nil
+    previousNegative = false
+  }
 }
 // An application is allowed to refuse a geometry write: a window with a
 // minimum size clamps to that size, so the requested target is never reached.
