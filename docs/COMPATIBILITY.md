@@ -1,10 +1,8 @@
 # Compatibility
 
-Unsupported APIs fail to compile; they are not silent no-ops.
-
-Workspaces are **virtual xmonad tags** by default, not macOS Spaces. The
-opt-in `nativeSpaces = True` mode binds each native Space to one workspace;
-see [SPACES.md](SPACES.md).
+Unsupported APIs fail to compile, not silent no-ops. Workspaces are virtual
+xmonad tags, not macOS Spaces; `nativeSpaces = True` binds one Space to one
+workspace ([SPACES.md](SPACES.md)).
 
 ## Core
 
@@ -21,8 +19,7 @@ see [SPACES.md](SPACES.md).
 
 ## Contrib (ported modules, not the package)
 
-xmonad-contrib cannot be a dependency. These modules are reimplemented under
-the same names.
+xmonad-contrib cannot be a dependency, so these modules are reimplemented under the same names.
 
 | Module | Notes |
 |---|---|
@@ -80,30 +77,14 @@ the same names.
 | `Util.NamedScratchpad` | `NSP` is created on demand and shows in the status list; a checkpoint restore drops it |
 | `Prompt` / `Prompt.Shell` / `Prompt.Workspace` / `Prompt.Input` | One-shot prompts: the engine computes the completion and history lists once and sends them to the helper, which owns the input UI and answers with `promptResult`. Prompts are asynchronous, so `?+` is specialized to X and String and chains onto the registered continuation. `XPrompt` has only `showXPrompt`; the completion-list window, multiple modes, `promptKeymap`, `autoComplete`, `maxComplRows` / `maxComplColumns`, `alwaysHighlight`, `historyCompletion` and the compgen-based file completions (`safeDirPrompt`) are not ported — a config using them fails to compile. The helper filters completions by prefix only, so a custom `searchPredicate` is not honored while cycling |
 
-Not ported: Tabbed, Decoration, EWMH, `Layout.WindowNavigation`.
+Not ported: Tabbed, Decoration, EWMH and `Layout.WindowNavigation`.
+`Navigation2D` works without `WindowNavigation`; scratchpad exclusives,
+dynamic scratchpads and held-modifier cycling are unsupported.
 
-Use `Navigation2D` bindings without importing `WindowNavigation` or adding
-`windowNavigation`: this port uses observed window frames. Named scratchpad
-exclusives, dynamic scratchpads and `nsHideOnFocusLoss` are unsupported.
-Held-modifier cycling is unavailable because modifier releases are not reported.
-
-`NoBorders` / `withBorder` require a matching helper; older helpers ignore
-per-window widths and use the configured default.
-
-Layouts list windows bottom to top (the reverse of upstream), but the helper
-does not restack them: only the focused window is raised. macOS has no public
-API to order another application's window without activating it
-(`kAXRaiseAction` reorders within the app and can change its main window), so
-in overlapping layouts (`Circle`, `Accordion`, `Roledex`, `Magnifier`, floats)
-the other windows keep the order the user last left them in. Borders follow
-the real order: an unfocused border is clipped to the visible part of its
-window, read from the window server's on-screen list.
-
-Floating windows stay in front of tiled windows only within one app: after
-focusing a tiled window, or after the user clicks one that an observed scan
-shows covering a float of the same app, the helper re-raises that app's floats
-(`kAXRaiseAction`, no activation) and restores main/focused window if AX moved
-it. Floats of other apps can be covered by a tiled window.
+Layouts list windows bottom to top, the reverse of upstream, but only the
+focused window is raised: macOS cannot order another app's window without
+activating it, so overlapping layouts leave the other windows where the user
+left them, and unfocused borders clip to the visible part.
 
 ## Runtime
 
@@ -128,4 +109,4 @@ it. Floats of other apps can be covered by a tiled window.
 | Borders / `focusFollowsMouse` | Overlay; on by default |
 | Native tabs, Stage Manager, Spaces | Not implemented |
 
-X11 `Display` / atoms / `withDisplay` are not faked.
+X11 `Display`, atoms and `withDisplay` are not faked.
