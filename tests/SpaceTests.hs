@@ -235,6 +235,24 @@ runSpaceTests = do
   check "an M-S-n shift still requests the cross-Space move"
     (planMoveWindows ps == [WindowMove 1 902])
 
+  -- A window the user moved by hand, dragging it to another Space in Mission
+  -- Control, keeps its new Space: the tag follows the Space and nothing is
+  -- moved back.
+  let handSnap g ws = Snapshot g 1 [DisplayInfo 10 screen] ws (Just 1) Nothing
+        True (Just (spaces 900))
+  (_, hand0) <- runX conf st0 (reconcile (handSnap 1 [wi 1 (Just 900), wi 2 (Just 901)]))
+  (_, hand1) <- runX conf hand0 (reconcile (handSnap 2 [wi 1 (Just 900), wi 2 (Just 900)]))
+  check "a hand-moved window follows its new Space"
+    (W.findTag 2 (windowset hand1) == Just "1")
+  ph <- fst <$> runX conf hand1 makePlan
+  check "a hand-moved window is not moved back"
+    (null (planMoveWindows ph))
+  -- The next real shift from there still moves the window.
+  let shiftedHand = hand1 {windowset = W.shiftWin "2" 2 (windowset hand1)}
+  ph2 <- fst <$> runX conf shiftedHand makePlan
+  check "a shift after a hand move still requests the move"
+    (planMoveWindows ph2 == [WindowMove 2 901])
+
   -- Two displays: each screen follows its own active Space, and switching
   -- one display's Space does not move the other screen or the focus.
   let shown2 = M.fromList [(10, "1"), (20, "2")]

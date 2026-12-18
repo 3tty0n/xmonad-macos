@@ -183,6 +183,10 @@ reconcile snap = do
             Just ds | completeWorld ->
               bindSpaces (workspaces c) shownTags ds
             _ -> spaceBindings previous
+      -- The Space each window was on last generation: a window whose own
+      -- Space changed while its tag did not was moved by hand, in Mission
+      -- Control or by drag, and the tag follows that Space.
+      prevSpaces = M.map windowSpace (windowInfo previous)
   when ((nativeSpaces c || fullSpaces c) && not (snapNativeSpaces snap)
         && generation previous < 0) $
     trace "native Space support is unavailable from this helper; using virtual workspaces"
@@ -196,7 +200,7 @@ reconcile snap = do
   when native $ do
     b <- gets spaceBindings
     prev <- gets spaceBindingsPrev
-    reconcileSpaceMembership b prev native now observed
+    reconcileSpaceMembership b prev prevSpaces native now observed
     pruneSpaceMoves b now observed
     followNativeSpaces b
   admitNewWindows c observed
@@ -521,11 +525,14 @@ ensureSpaceTags c bindings = modify $ \s ->
 -- native Space, so it is moved back rather than left visible outside every
 -- layout. When nativeSpaces is enabled, moves are requested through the
 -- private SkyLight API; when fullSpaces is enabled, moves go through the
--- external backend.
+-- external backend. The reverse holds for a mismatch the window itself did
+-- not cause: a Mission Control reorder renumbered the bindings, or the user
+-- moved the window's Space by hand; there the tag follows the Space.
 reconcileSpaceMembership :: M.Map SpaceId WorkspaceId -> M.Map SpaceId WorkspaceId
+                         -> M.Map Window (Maybe SpaceId)
                          -> Bool -> UTCTime
                          -> M.Map Window WindowInfo -> X ()
-reconcileSpaceMembership bindings bindingsPrev native now infos =
+reconcileSpaceMembership bindings bindingsPrev prevSpaces native now infos =
   forM_ (M.toList infos) $ \(w, wi) -> do
     s <- get
     -- A window the helper has not confirmed yet keeps its remembered
@@ -539,19 +546,26 @@ reconcileSpaceMembership bindings bindingsPrev native now infos =
                 canMove = native && maybe False (`M.member` bindings) targetSpace
                 expired = maybe False (\(_, until) -> until <= now)
                   (M.lookup w (spaceMovePending s))
-                -- Neither the window's tag nor its Space changed since the
-                -- previous generation: the bindings themselves were renumbered
-                -- by a Mission Control reorder, which moved the Space of this
-                -- tag. The window follows its own Space, exactly as an M-S-n
-                -- move to a tag without a Space does, instead of being dragged
-                -- to whatever Space now wears its old tag.
-                renumbered = native
+                -- Neither the window's tag nor the bindings explain the
+                -- mismatch, so the Space is authoritative and the tag follows
+                -- it: either the bindings were renumbered by a Mission Control
+                -- reorder, or the window's own Space changed under an
+                -- unchanged tag because the user moved it by hand. Either way
+                -- the window joins the workspace of its Space, exactly as an
+                -- M-S-n move to a tag without a Space does, instead of being
+                -- dragged back to whatever Space wore its old tag.
+                renumbered = M.lookup sid bindingsPrev /= Just bound
+                movedByHand = maybe True (/= Just sid) (M.lookup w prevSpaces)
+                followed = native
                   && M.lookup w (lastMembership s) == Just from
-                  && M.lookup sid bindingsPrev /= Just bound
-            if renumbered
+                  && (renumbered || movedByHand)
+            if followed
               then do
-                trace $ "Native Spaces: reorder renumbered the bindings; window "
-                     ++ show w ++ " follows its Space to workspace " ++ show bound
+                trace $ (if renumbered
+                          then "Native Spaces: reorder renumbered the bindings;"
+                          else "Native Spaces: hand-moved window;")
+                     ++ " window " ++ show w
+                     ++ " follows its Space to workspace " ++ show bound
                 modify $ \st -> st {windowset = W.shiftWin bound w (windowset st)}
               else if canMove && not expired
                 then pure ()  -- the plan asks for the move (private API or backend)
