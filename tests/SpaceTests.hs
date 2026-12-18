@@ -2,7 +2,7 @@
 module SpaceTests (runSpaceTests) where
 import XMonad
 import XMonad.MacOS.Engine (initialState, makePlan, reconcile, checkpoint, restoreCheckpoint, applyWorkspaceStyle, checkModes)
-import XMonad.MacOS.Protocol (InputEvent(..), Plan(..), Snapshot(..), SpaceSwitch(..), Placement(..))
+import XMonad.MacOS.Protocol (InputEvent(..), Plan(..), Snapshot(..), SpaceSwitch(..), Placement(..), WindowMove(..))
 import XMonad.MacOS.Spaces
 import XMonad.Layout.Minimize (minimize, MinimizeMsg(..))
 import XMonad.Operations (sendMessage, windows)
@@ -209,6 +209,31 @@ runSpaceTests = do
     (W.findTag 1 (windowset reverted9) == Just "1")
   check "shifting to a tag that does not exist is a no-op"
     (W.findTag 1 (W.shiftWin "7" 1 (windowset s9)) == Just "1")
+
+  -- A Mission Control reorder renumbers the bindings without the user moving
+  -- any window. The windows must follow their own Space to the new tag;
+  -- a move request would instead drag them to whatever Space now wears the
+  -- tag they had before the reorder.
+  let reorderSnap g order cur = Snapshot g 1 [DisplayInfo 10 screen]
+        [wi 1 (Just 900), wi 2 (Just 901)] (Just 1) Nothing True
+        (Just [DisplaySpaces 10 cur (map (\s -> SpaceInfo s 0) order)])
+  (_, re0') <- runX conf st0 (reconcile (reorderSnap 1 [900,901,902] 900))
+  (_, re1) <- runX conf re0' (reconcile (reorderSnap 2 [901,900,902] 900))
+  check "a reorder renumbers the bindings"
+    (M.lookup 901 (spaceBindings re1) == Just "1"
+      && M.lookup 900 (spaceBindings re1) == Just "2")
+  check "reordered windows follow their Space, not their old tag's new Space"
+    (W.findTag 1 (windowset re1) == Just "2"
+      && W.findTag 2 (windowset re1) == Just "1")
+  pr <- fst <$> runX conf re1 makePlan
+  check "a reordered workspace plans no cross-Space move"
+    (null (planMoveWindows pr))
+  -- The same mismatch after a real M-S-n shift is still a move request: the
+  -- window's own tag changed, so the Space is what the tag points at.
+  let shiftedRe = re1 {windowset = W.shiftWin "3" 1 (windowset re1)}
+  ps <- fst <$> runX conf shiftedRe makePlan
+  check "an M-S-n shift still requests the cross-Space move"
+    (planMoveWindows ps == [WindowMove 1 902])
 
   -- Two displays: each screen follows its own active Space, and switching
   -- one display's Space does not move the other screen or the focus.

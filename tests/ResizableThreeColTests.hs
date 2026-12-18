@@ -42,6 +42,7 @@ baseState = XState
   , nativeSpacesOn = False
   , nativeSpaceWorld = Nothing
   , spaceBindings = M.empty
+  , spaceBindingsPrev = M.empty
   , spaceSwitchPending = M.empty
   , spaceMovePending = M.empty
   }

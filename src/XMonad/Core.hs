@@ -170,6 +170,10 @@ data XState = XState
   -- Native Space ID -> workspace tag. Stable for the life of a Space; a new
   -- Space gets the next free configured tag or a generated _space_ tag.
   , spaceBindings :: M.Map SpaceId WorkspaceId
+  -- The bindings of the previous generation. A tag mismatch that neither the
+  -- window's tag nor its Space explains is a Mission Control renumber, not a
+  -- user move, and the windows follow their Space instead.
+  , spaceBindingsPrev :: M.Map SpaceId WorkspaceId
   -- Spaces a plan asked the helper to select, with the wall-clock instant the
   -- request stops suppressing the active-Space follow.
   , spaceSwitchPending :: M.Map SpaceId UTCTime

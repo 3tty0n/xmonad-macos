@@ -39,7 +39,8 @@ initialState c ds = XState
   , borderOverrides=M.empty, keyGrab=Nothing, pendingPrompt=Nothing
   , commands=[], extensibleState=M.empty, menuBarText=Nothing
   , nativeSpacesOn=False, nativeSpaceWorld=Nothing
-  , spaceBindings=M.empty, spaceSwitchPending=M.empty, spaceMovePending=M.empty
+  , spaceBindings=M.empty, spaceBindingsPrev=M.empty
+  , spaceSwitchPending=M.empty, spaceMovePending=M.empty
   , lastMembership=M.empty }
   where
     ds' = if null ds then [DisplayInfo 0 (Rectangle 0 0 1 1)] else ds
@@ -194,7 +195,8 @@ reconcile snap = do
   unless restarted $ followFloatDrags previous observed
   when native $ do
     b <- gets spaceBindings
-    reconcileSpaceMembership b native now observed
+    prev <- gets spaceBindingsPrev
+    reconcileSpaceMembership b prev native now observed
     pruneSpaceMoves b now observed
     followNativeSpaces b
   admitNewWindows c observed
@@ -262,6 +264,7 @@ adoptSnapshot snap c previous observed native world bindings tiling now = put ba
   , nativeSpacesOn = native
   , nativeSpaceWorld = world
   , spaceBindings = bindings
+  , spaceBindingsPrev = spaceBindings previous
   , spaceSwitchPending = M.filterWithKey
       (\sid until -> sid `S.notMember` active && until > now)
       (spaceSwitchPending previous)
@@ -519,32 +522,48 @@ ensureSpaceTags c bindings = modify $ \s ->
 -- layout. When nativeSpaces is enabled, moves are requested through the
 -- private SkyLight API; when fullSpaces is enabled, moves go through the
 -- external backend.
-reconcileSpaceMembership :: M.Map SpaceId WorkspaceId -> Bool -> UTCTime
+reconcileSpaceMembership :: M.Map SpaceId WorkspaceId -> M.Map SpaceId WorkspaceId
+                         -> Bool -> UTCTime
                          -> M.Map Window WindowInfo -> X ()
-reconcileSpaceMembership bindings native now infos =
+reconcileSpaceMembership bindings bindingsPrev native now infos =
   forM_ (M.toList infos) $ \(w, wi) -> do
     s <- get
     -- A window the helper has not confirmed yet keeps its remembered
     -- workspace until the observation is back; correcting it now would move
     -- it on a read that may still be wrong.
-    case (windowSpace wi >>= (`M.lookup` bindings), M.member w (unconfirmed s)) of
-      (Just bound, False) -> case W.findTag w (windowset s) of
-        Just from | from /= bound -> do
-          let targetSpace = spaceForTag bindings from
-              canMove = native && maybe False (`M.member` bindings) targetSpace
-              expired = maybe False (\(_, until) -> until <= now)
-                (M.lookup w (spaceMovePending s))
-          if canMove && not expired
-            then pure ()  -- the plan asks for the move (private API or backend)
-            else do
-              trace $ if native && canMove
-                then "Native Spaces: move for window " ++ show w
-                     ++ " did not complete; returning it to workspace " ++ show bound
-                else "Native Space policy: window " ++ show w
-                     ++ " belongs on workspace " ++ show bound ++ " (was " ++ show from
-                     ++ "); this mode cannot move a window across native Spaces"
-              modify $ \st -> st {windowset = W.shiftWin bound w (windowset st)}
-        _ -> pure ()
+    case (windowSpace wi, M.member w (unconfirmed s)) of
+      (Just sid, False) -> case M.lookup sid bindings of
+        Just bound -> case W.findTag w (windowset s) of
+          Just from | from /= bound -> do
+            let targetSpace = spaceForTag bindings from
+                canMove = native && maybe False (`M.member` bindings) targetSpace
+                expired = maybe False (\(_, until) -> until <= now)
+                  (M.lookup w (spaceMovePending s))
+                -- Neither the window's tag nor its Space changed since the
+                -- previous generation: the bindings themselves were renumbered
+                -- by a Mission Control reorder, which moved the Space of this
+                -- tag. The window follows its own Space, exactly as an M-S-n
+                -- move to a tag without a Space does, instead of being dragged
+                -- to whatever Space now wears its old tag.
+                renumbered = native
+                  && M.lookup w (lastMembership s) == Just from
+                  && M.lookup sid bindingsPrev /= Just bound
+            if renumbered
+              then do
+                trace $ "Native Spaces: reorder renumbered the bindings; window "
+                     ++ show w ++ " follows its Space to workspace " ++ show bound
+                modify $ \st -> st {windowset = W.shiftWin bound w (windowset st)}
+              else if canMove && not expired
+                then pure ()  -- the plan asks for the move (private API or backend)
+                else do
+                  trace $ if native && canMove
+                    then "Native Spaces: move for window " ++ show w
+                         ++ " did not complete; returning it to workspace " ++ show bound
+                    else "Native Space policy: window " ++ show w
+                         ++ " belongs on workspace " ++ show bound ++ " (was " ++ show from
+                         ++ "); this mode cannot move a window across native Spaces"
+                  modify $ \st -> st {windowset = W.shiftWin bound w (windowset st)}
+          _ -> pure ()
       (_, _) -> pure ()
 
 -- Drop move deadlines that succeeded or became irrelevant; keep a failed
