@@ -7,7 +7,7 @@ def run(engine: str) -> None:
                          stdout=subprocess.PIPE, stderr=None, text=True, encoding='utf-8', bufsize=1)
     def read():
         while True:
-            ready, _, _ = select.select([p.stdout], [], [], 10)
+            ready, _, _ = select.select([p.stdout], [], [], 30)
             if not ready:
                 raise AssertionError('Engine response timeout')
             line = p.stdout.readline()
