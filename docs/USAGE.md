@@ -42,6 +42,11 @@ shares again.
 Drag sets `W.float`; across displays the window joins the workspace visible
 there.
 
+Keys match physical key positions, so switching input sources (ABC, Japanese)
+does not remap bindings, and Caps Lock and Fn do not affect matching. On a JIS
+keyboard the punctuation keys sit on different keycodes than the ANSI table
+used here; letter, digit and arrow bindings are unaffected.
+
 Dialogs (`AXDialog` / `AXFloatingWindow`) float at the app's size; sheets and
 popovers are unmanaged. An accessory (`LSUIElement`) app's window floats.
 
@@ -144,7 +149,8 @@ The backend protocol is in [Protocol](PROTOCOL.md#external-spaces-backend).
 One virtual workspace per display by default. Screen 0 is the macOS main
 display; later screens follow the physical arrangement, left to right then top
 to bottom, so `M-w`/`M-e`/`M-r` match where the displays sit. A replug with
-the same display ID reclaims its workspace. With `nativeSpaces = True`, the
+the same display ID reclaims its workspace. Geometry is in points, so Retina
+and mixed-scaling displays tile the same way. With `nativeSpaces = True`, the
 active Space selects the workspace instead.
 
 ## Menu and status

@@ -174,6 +174,36 @@ check('Contents/Helpers' in package and 'Contents/Helpers' in (root/'native/Inst
 check('@loader_path' in package,'The bundled engine must carry its non-system libraries')
 check('scripts/package.sh' in (root/'.github/workflows/release.yml').read_text(),
       'The release workflow must build with package.sh')
+entitlements=plistlib.loads((root/'native/XMonadMac.entitlements').read_bytes())
+check(isinstance(entitlements, dict), 'Entitlements file must be a parseable plist')
+native_build_text=(root/'scripts/build-native.sh').read_text()
+check('--entitlements' in native_build_text and '--options runtime' in native_build_text,
+      'Native build must sign with hardened runtime and entitlements')
+check('Developer ID Application:' in package and 'NOTARY_APPLE_ID' in package
+      and 'notarized' in package.lower(),
+      'Developer ID packages must require notarization credentials')
+check('macos-26' in (root/'.github/workflows/release.yml').read_text(),
+      'Portable checks must also run on the newest macOS runner')
+check('threadActive' in (root/'native/EventTap.swift').read_text(),
+      'EventTap must clear its thread state so a tap can retry after a grant')
+check('inputMonitoringGranted' in app and 'stageManagerEnabled' in app
+      and 'Privacy_Accessibility' in app and 'Privacy_InputMonitoring' in app,
+      'Permission diagnosis and Settings deep links missing')
+check('activateApplication' in (root/'native/Accessibility.swift').read_text()
+      and 'activateApplication' in (root/'native/Prompt.swift').read_text()
+      and 'activate(options:' not in (root/'native/Accessibility.swift').read_text()
+      and (root/'native/Prompt.swift').read_text().count('activate(options:') == 1,
+      'Activation must go through the macOS 14 migrate helper')
+check('NSVisualEffectView' in (root/'native/Prompt.swift').read_text()
+      and 'NSEvent.mouseLocation' in (root/'native/Prompt.swift').read_text(),
+      'Prompt must use a material background on the pointer display')
+check('tapDisabledByTimeout' in (root/'native/Keyboard.swift').read_text()
+      and 'tapDisabledByTimeout' in (root/'native/Pointer.swift').read_text()
+      and 'return handler(type, event)' in (root/'native/EventTap.swift').read_text(),
+      'Tap re-enable must reach handlers so stale key state is cleared')
+check('displayID(for:' in app and 'CGDisplayBounds' in app
+      and 'CGMainDisplayID' in (root/'native/Border.swift').read_text(),
+      'Display IDs must fall back to bounds and borders must use the main display')
 check('Restart XMonadMac' in app and 'restartApp' in app,'Restart menu item missing')
 check('LogFiles.prune' in app and 'pruneLogsDefaultsKey' in app,'Old log deletion option missing')
 check('forwardToLog(engineLog)' in app,'Engine output must follow bridge.log rotation')

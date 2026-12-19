@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import CoreGraphics
 import QuartzCore
 
 // One window and the width its border is drawn at in this pass. A layout may
@@ -144,8 +145,11 @@ final class BorderOverlay {
   // its top edge is the y the window server's rectangles are measured down
   // from. Overlays are the only thing here that has to know it.
   static func primaryTop() -> CGFloat {
-    (NSScreen.screens.first { $0.frame.origin == .zero } ?? NSScreen.screens.first)?
-      .frame.maxY ?? 0
+    let mainID = Int(CGMainDisplayID())
+    return (NSScreen.screens.first {
+      ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue
+        == mainID
+    } ?? NSScreen.screens.first)?.frame.maxY ?? 0
   }
   static func appKitFrame(_ r: Rect, inset: CGFloat, top: CGFloat) -> NSRect {
     NSRect(

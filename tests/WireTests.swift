@@ -747,6 +747,9 @@ import Foundation
     check(
       symForKeyCode[38] == 106 && symForKeyCode[53] == 0xff1b, "grabbed keys map back to keysyms")
     check(keyCodeForSym.allSatisfy { symForKeyCode[$0.value] == $0.key }, "key codes are unique")
+    check(modifierBits([.maskShift, .maskAlphaShift]) == 1, "Caps Lock does not enter the mask")
+    check(modifierBits([.maskCommand, .maskSecondaryFn]) == 64, "Fn does not enter the mask")
+    check(modifierBits([.maskAlternate, .maskAlphaShift]) == 8, "Option binding survives Caps Lock")
     let config = Data(
       ("{\"type\":\"configure\",\"protocol\":1,\"keys\":[{\"mask\":68,\"sym\":106}]"
         + ",\"mouseMask\":68,\"mouse\":[{\"mask\":68,\"button\":1,\"action\":\"move\"}"

@@ -1693,7 +1693,7 @@ final class AXStore {
         if !expired && !userTook {
           if let app = NSRunningApplication(processIdentifier: r.descriptor.pid) {
             // Deliberate hotkey focus only; never activateAllWindows.
-            app.activate(options: [.activateIgnoringOtherApps])
+            activateApplication(app)
           }
           let app = AXUIElementCreateApplication(r.descriptor.pid)
           AXUIElementSetAttributeValue(app, kAXFocusedWindowAttribute as CFString, r.element)
@@ -1767,7 +1767,7 @@ final class AXStore {
       overlayLiftAt[id] = Date()
       lifted += 1
       if let app = NSRunningApplication(processIdentifier: r.descriptor.pid) {
-        app.activate(options: [.activateIgnoringOtherApps])
+        activateApplication(app)
       }
       let app = AXUIElementCreateApplication(r.descriptor.pid)
       AXUIElementSetAttributeValue(app, kAXFocusedWindowAttribute as CFString, r.element)

@@ -107,6 +107,7 @@ left them, and unfocused borders clip to the visible part.
 | `fullSpaces` | Option C control plane: instant switch/create/destroy and cross-Space moves through an external privileged backend; no SIP/injection code in this project; not combinable with `tilingOnly` or `parkOnlyHides` |
 | `createSpace` / `destroyCurrentSpace` | `XMonad.MacOS` actions that queue `fullSpaces` backend commands |
 | Borders / `focusFollowsMouse` | Overlay; on by default |
-| Native tabs, Stage Manager, Spaces | Not implemented |
+| Native tabs | Not implemented |
+| Stage Manager | Tiling suspended while enabled (detected via `com.apple.WindowManager` defaults); resume after turning it off |
 
 X11 `Display`, atoms and `withDisplay` are not faked.

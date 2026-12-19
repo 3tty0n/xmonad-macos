@@ -1,4 +1,11 @@
 import Foundation
+#if os(macOS)
+import CoreGraphics
+func modifierBits(_ flags: CGEventFlags) -> Int {
+  (flags.contains(.maskShift) ? 1 : 0) | (flags.contains(.maskControl) ? 4 : 0)
+    | (flags.contains(.maskAlternate) ? 8 : 0) | (flags.contains(.maskCommand) ? 64 : 0)
+}
+#endif
 
 // Protocol and safety logic have no AppKit dependency and are tested on Linux.
 // Transient AX surfaces must not redirect hover focus to their owning window.

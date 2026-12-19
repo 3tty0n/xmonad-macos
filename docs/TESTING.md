@@ -68,6 +68,8 @@ display and Stage Manager off. TCC permission requires interactive consent.
 | Test | Expected |
 |---|---|
 | AX permission / dry-run | Waits for permission; dry-run moves nothing |
+| Stage Manager on | Pauses and restores owned windows; Resume is refused until it is off |
+| Input Monitoring revoked | `xmonad doctor` reports `inputMonitoring: false`; tap failure pauses and Resume retries the tap |
 | `xmonad self-test` | Focused standard window, settable geometry, CG correlation |
 | Three windows / native tabs | Tiles in usable area; tabs appear as one AX window |
 | `M-j` / `M-k` | Focus moves without being stolen back |

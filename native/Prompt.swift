@@ -1,6 +1,21 @@
 #if os(macOS)
 import AppKit
 
+func activateApplication(_ app: NSRunningApplication) {
+  if #available(macOS 14.0, *) {
+    app.activate()
+  } else {
+    app.activate(options: [.activateIgnoringOtherApps])
+  }
+}
+func activateSelf() {
+  if #available(macOS 14.0, *) {
+    NSApp.activate()
+  } else {
+    NSApp.activate(ignoringOtherApps: true)
+  }
+}
+
 // The prompt UI the engine asks for. The engine computes the completion and
 // history lists once, when the prompt opens; this file owns the input and
 // answers with one promptResult event per prompt. Keys are intercepted at the
@@ -204,7 +219,11 @@ final class PromptController {
     // A second prompt replaces the first: the engine keeps only one pending
     // continuation anyway, so the old one is answered by nobody.
     dismiss()
-    guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+    guard
+      let screen =
+        NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+        ?? NSScreen.main ?? NSScreen.screens.first
+    else { return }
     requestId = request.id
     completions = request.completions
     history = request.history
@@ -230,8 +249,18 @@ final class PromptController {
     panel.isReleasedWhenClosed = false
     panel.hasShadow = true
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-    panel.backgroundColor = promptColor(request.bgColor) ?? NSColor(white: 0.13, alpha: 1)
     let content = PromptContentView(frame: NSRect(origin: .zero, size: frame.size))
+    if let bg = promptColor(request.bgColor) {
+      panel.backgroundColor = bg
+    } else {
+      panel.backgroundColor = .clear
+      let effect = NSVisualEffectView(frame: NSRect(origin: .zero, size: frame.size))
+      effect.material = .hudWindow
+      effect.blendingMode = .behindWindow
+      effect.state = .followsWindowActiveState
+      effect.autoresizingMask = [.width, .height]
+      content.addSubview(effect)
+    }
     content.borderColor = promptColor(request.borderColor) ?? .white
     content.borderWidth = border
     content.autoresizingMask = [.width, .height]
@@ -300,11 +329,7 @@ final class PromptController {
     historyIndex = nil
     onOpenChanged?(false)
     if let previous = previousApp, previous.processIdentifier != getpid() {
-      if #available(macOS 14.0, *) {
-        previous.activate()
-      } else {
-        previous.activate(options: [.activateIgnoringOtherApps])
-      }
+      activateApplication(previous)
     }
     previousApp = nil
   }
@@ -368,7 +393,7 @@ final class PromptController {
   private func activateApp() {
     // The cooperative activation API can be refused while another app owns
     // activation; a prompt opened from a key must take the keyboard anyway.
-    NSApp.activate(ignoringOtherApps: true)
+    activateSelf()
   }
 }
 #endif

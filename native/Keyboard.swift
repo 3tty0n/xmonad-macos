@@ -45,7 +45,7 @@ final class KeyboardTap {
   private lazy var tap = EventTap(
     name: "XMonadMac keyboard event tap",
     failure:
-      "Keyboard event tap failed. Check Accessibility/Input Monitoring permissions, then restart.",
+      "Keyboard event tap failed. Check Accessibility/Input Monitoring permissions, then Resume.",
     types: [.keyDown, .keyUp, .flagsChanged],
     handler: { [weak self] type, event in
       guard let self = self else { return Unmanaged.passUnretained(event) }
@@ -119,6 +119,12 @@ final class KeyboardTap {
     tap.stop()
   }
   private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+      lock.lock()
+      swallowed.removeAll()
+      lock.unlock()
+      return Unmanaged.passUnretained(event)
+    }
     let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
     let mask = modifierBits(event.flags)
     lock.lock()

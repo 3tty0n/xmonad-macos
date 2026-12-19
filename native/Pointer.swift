@@ -13,7 +13,7 @@ final class PointerTap {
   private lazy var tap = EventTap(
     name: "XMonadMac pointer event tap",
     failure:
-      "Pointer event tap failed. Check Accessibility/Input Monitoring permissions, then restart.",
+      "Pointer event tap failed. Check Accessibility/Input Monitoring permissions, then Resume.",
     types: [
       .leftMouseDown, .leftMouseDragged, .leftMouseUp,
       .rightMouseDown, .rightMouseDragged, .rightMouseUp,
@@ -79,6 +79,10 @@ final class PointerTap {
     tap.stop()
   }
   private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+      cancelGesture()
+      return Unmanaged.passUnretained(event)
+    }
     let location = event.location
     if type == .mouseMoved {
       lock.lock()

@@ -2,14 +2,6 @@
 import Foundation
 import CoreGraphics
 
-// Modifier bits exactly as the Haskell side names them: shift 1, control 4,
-// option 8, command 64. Both taps encode the mask the engine's keymap and
-// mouse bindings are written against, so it is defined once here.
-func modifierBits(_ flags: CGEventFlags) -> Int {
-  (flags.contains(.maskShift) ? 1 : 0) | (flags.contains(.maskControl) ? 4 : 0)
-    | (flags.contains(.maskAlternate) ? 8 : 0) | (flags.contains(.maskCommand) ? 64 : 0)
-}
-
 // One CGEvent tap and the thread that runs it. The caller keeps the policy:
 // which events it wants and what to do with each one. The tap itself only
 // owns the lifecycle, so the keyboard and the pointer cannot drift apart.
@@ -22,6 +14,7 @@ final class EventTap {
   private var port: CFMachPort?
   private var runLoop: CFRunLoop?
   private var thread: Thread?
+  private var threadActive = false
 
   init(
     name: String, failure: String, types: [CGEventType],
@@ -33,9 +26,20 @@ final class EventTap {
     mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
   }
   func start() {
-    guard thread == nil else { return }
+    lock.lock()
+    guard !threadActive else { lock.unlock(); return }
+    threadActive = true
+    lock.unlock()
     let t = Thread { [weak self] in
       guard let self = self else { return }
+      defer {
+        self.lock.lock()
+        self.threadActive = false
+        self.thread = nil
+        self.port = nil
+        self.runLoop = nil
+        self.lock.unlock()
+      }
       let context = Unmanaged.passUnretained(self).toOpaque()
       guard
         let tap = CGEvent.tapCreate(
@@ -63,7 +67,9 @@ final class EventTap {
       CFMachPortInvalidate(tap)
     }
     t.name = name
+    lock.lock()
     thread = t
+    lock.unlock()
     t.start()
   }
   func stop() {
@@ -83,7 +89,6 @@ final class EventTap {
       let p = port
       lock.unlock()
       if let p = p { CGEvent.tapEnable(tap: p, enable: true) }
-      return Unmanaged.passUnretained(event)
     }
     return handler(type, event)
   }

@@ -45,12 +45,25 @@ done
 stage_kit "$BUNDLE/Contents/Resources/build-kit"
 
 IDENTITY="${CODESIGN_IDENTITY:-$("$ROOT/scripts/signing-identity.sh" --if-ready || echo -)}"
-SIGN=(/usr/bin/codesign --force --sign "$IDENTITY")
-if [ "$IDENTITY" != - ]; then SIGN+=(--options runtime --timestamp); fi
+case "$IDENTITY" in
+  "Developer ID Application:"*)
+    if [ -z "${NOTARY_APPLE_ID:-}" ] || [ -z "${NOTARY_TEAM_ID:-}" ] || [ -z "${NOTARY_PASSWORD:-}" ]; then
+      echo "Developer ID signing requires NOTARY_APPLE_ID, NOTARY_TEAM_ID and NOTARY_PASSWORD." >&2
+      exit 1
+    fi
+    ;;
+  -) echo "Warning: ad-hoc package; not notarized." >&2 ;;
+esac
+if [ -n "${NOTARY_APPLE_ID:-}" ] && { [ -z "${NOTARY_TEAM_ID:-}" ] || [ -z "${NOTARY_PASSWORD:-}" ]; }; then
+  echo "NOTARY_APPLE_ID is set but NOTARY_TEAM_ID or NOTARY_PASSWORD is missing." >&2
+  exit 1
+fi
+SIGN=(/usr/bin/codesign --force --sign "$IDENTITY" --options runtime)
+case "$IDENTITY" in "Developer ID Application:"*) SIGN+=(--timestamp) ;; esac
 for code in "$HELPERS"/*.dylib "$HELPERS/xmonad-engine"; do
   [ -e "$code" ] && "${SIGN[@]}" "$code"
 done
-"${SIGN[@]}" "$BUNDLE"
+"${SIGN[@]}" --entitlements "$ROOT/native/XMonadMac.entitlements" "$BUNDLE"
 /usr/bin/codesign --verify --strict --deep "$BUNDLE"
 "$HELPERS/xmonad-engine" --version
 

@@ -27,7 +27,10 @@ if [ "$IDENTITY" = - ]; then
   echo "Ad-hoc signing: run scripts/signing-identity.sh once to keep the" >&2
   echo "Accessibility grant across rebuilds." >&2
 fi
-/usr/bin/codesign --force --sign "$IDENTITY" \
-  --identifier org.xmonad.XMonadMac "$BUNDLE"
+SIGN=(/usr/bin/codesign --force --sign "$IDENTITY" --options runtime
+  --entitlements "$ROOT/native/XMonadMac.entitlements"
+  --identifier org.xmonad.XMonadMac)
+case "$IDENTITY" in "Developer ID Application:"*) SIGN+=(--timestamp) ;; esac
+"${SIGN[@]}" "$BUNDLE"
 /usr/bin/codesign --verify --strict --verbose=2 "$BUNDLE"
 echo "Built and signed $BUNDLE"

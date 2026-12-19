@@ -6,7 +6,19 @@ on:
 permissions:
   contents: write
 jobs:
+  # Portable checks on the newest supported SDK as well as the release one,
+  # so a macOS/Swift bump breaks the build here, not for users.
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/test-portable.sh
   app:
+    needs: portable
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -15,21 +27,31 @@ jobs:
           ghc-version: '9.12.2'
           cabal-version: '3.14.2.0'
       - run: cabal update
-      - run: ./scripts/test-portable.sh
       - name: Check the tag names this version
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' native/Info.plist)"
           [ "${GITHUB_REF_NAME}" = "v${version}" ] || {
             echo "Tag ${GITHUB_REF_NAME} does not match version ${version}" >&2; exit 1; }
-      # Without a Developer ID the bundle is ad-hoc signed and Gatekeeper asks
-      # the user to approve it once.
+      # Tag releases must be Developer ID signed and notarized; a missing
+      # secret fails here instead of shipping an ad-hoc bundle. Manual runs
+      # may still produce an ad-hoc artifact for local testing.
       - name: Import the Developer ID
         env:
           CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        if: env.CERTIFICATE != ''
+          REF: ${{ github.ref }}
         run: |
+          if [ -z "$CERTIFICATE" ]; then
+            case "$REF" in
+              refs/tags/*)
+                echo "MACOS_CERTIFICATE secret is required for tag releases." >&2
+                exit 1 ;;
+              *)
+                echo "No Developer ID secret; workflow_dispatch only: ad-hoc package."
+                exit 0 ;;
+            esac
+          fi
           keychain="$RUNNER_TEMP/release.keychain-db"
           password="$(openssl rand -hex 16)"
           echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/id.p12"

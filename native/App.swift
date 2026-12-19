@@ -4,6 +4,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Darwin
+import IOKit
 
 struct Paths {
   static let support = FileManager.default.homeDirectoryForCurrentUser
@@ -90,20 +91,34 @@ func descriptors(keeping known: Set<pid_t> = []) -> [AppDescriptor] {
 func screenIsLocked() -> Bool {
   (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Int == 1
 }
+func inputMonitoringGranted() -> Bool {
+  IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
+}
+func stageManagerEnabled() -> Bool {
+  UserDefaults(suiteName: "com.apple.WindowManager")?.bool(forKey: "GloballyEnabled") ?? false
+}
+func displayID(for screen: NSScreen) -> Int? {
+  if let number = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
+    .intValue
+  {
+    return number
+  }
+  var ids: [CGDirectDisplayID] = []
+  var count: UInt32 = 0
+  guard CGGetActiveDisplayList(32, &ids, &count) == .success else { return nil }
+  for id in ids.prefix(Int(count)) where CGDisplayBounds(id) == screen.frame {
+    return Int(id)
+  }
+  return nil
+}
 func displayInfo() -> [DisplayInfo] {
   let screens = NSScreen.screens
   let primaryID = Int(CGMainDisplayID())
-  let primary = screens.first {
-    ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue
-      == primaryID
-  }
+  let primary = screens.first { displayID(for: $0) == primaryID }
   let top = (primary ?? screens.first)?.frame.maxY ?? 0
   return orderedDisplays(
     screens.compactMap { s -> DisplayInfo? in
-      guard
-        let id = (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
-          .intValue
-      else { return nil }
+      guard let id = displayID(for: s) else { return nil }
       let r = s.visibleFrame
       guard let rect = Rect(CGRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height))
       else {
@@ -361,7 +376,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       self?.tapReady = true
       self?.updateKeyState()
     }
-    keyboard.onFailure = { [weak self] problem in self?.pause(reason: problem) }
+    keyboard.onFailure = { [weak self] problem in
+      guard let self = self else { return }
+      self.tapReady = false
+      self.pause(reason: problem)
+    }
     keyboard.onDebug = { line in logMessage(line) }
     pointer.onPointer = { [weak self] mode, phase, point in
       self?.handlePointer(mode: mode, phase: phase, point: point)
@@ -372,7 +391,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       self?.pointerReady = true
       self?.updateKeyState()
     }
-    pointer.onFailure = { [weak self] problem in self?.pause(reason: problem) }
+    pointer.onFailure = { [weak self] problem in
+      guard let self = self else { return }
+      self.pointerReady = false
+      self.pause(reason: problem)
+    }
     // The prompt answers the engine once, with its id and the typed text;
     // while it is open the keyboard tap passes everything through.
     prompt.onOpenChanged = { [weak self] open in self?.keyboard.setPromptMode(open) }
@@ -455,6 +478,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       guard let self = self, self.running else { return }
       if !AXIsProcessTrusted() {
         self.pause(reason: "Accessibility permission revoked")
+        return
+      }
+      if stageManagerEnabled() {
+        self.pause(reason: "Stage Manager is on; tiling suspended")
         return
       }
       if Date().timeIntervalSince(self.lastResponse) > 8 {
@@ -544,7 +571,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     logKeysItem.state = logDiagnostics ? .on : .off
     pruneLogsItem = item("Delete logs older than 7 days", #selector(togglePruneLogs))
     pruneLogsItem.state = pruneLogs ? .on : .off
-    menu.addItem(submenu("Settings", [suppressItem, logKeysItem, pruneLogsItem]))
+    menu.addItem(
+      submenu(
+        "Settings",
+        [
+          suppressItem, logKeysItem, pruneLogsItem,
+          item("Open Accessibility Settings", #selector(openAccessibilitySettings)),
+          item("Open Input Monitoring Settings", #selector(openInputMonitoringSettings)),
+        ]))
     menu.addItem(
       submenu(
         "Diagnostics",
@@ -565,6 +599,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     pauseItem?.title = running ? "Pause" : "Resume"
     let state: [String: Any] = [
       "pid": Int(getpid()), "running": running, "configured": configured,
+      "accessibility": AXIsProcessTrusted(),
+      "inputMonitoring": inputMonitoringGranted(),
+      "stageManager": stageManagerEnabled(),
       "keyboardReady": tapReady, "pointerReady": pointerReady, "nativeFullScreen": fullScreen,
       "dryRun": dryRun, "recompiling": recompiling,
       "status": text, "epoch": currentEpoch, "generation": latestSent,
@@ -640,6 +677,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   @discardableResult
   private func resume() -> Bool {
     guard !running, !recovering, !quitting else { return false }
+    if stageManagerEnabled() {
+      setStatus("Stage Manager is on; turn it off to tile")
+      logMessage("Resume stopped: Stage Manager is on")
+      return false
+    }
     guard
       AXIsProcessTrustedWithOptions(
         [
@@ -649,6 +691,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       setStatus("Grant Accessibility access to XMonadMac, then quit and relaunch")
       logMessage("Resume stopped: Accessibility permission not granted")
       return false
+    }
+    if !inputMonitoringGranted() {
+      logMessage(
+        "Input Monitoring not granted; event taps may fail until it is granted, then Resume")
     }
     if dryRun && !recoveryDone {
       guard store.journal.entries.isEmpty else {
@@ -1909,6 +1955,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       done?(false)
     }
   }
+  @objc private func openAccessibilitySettings() {
+    openPrivacySettings("Privacy_Accessibility")
+  }
+  @objc private func openInputMonitoringSettings() {
+    openPrivacySettings("Privacy_InputMonitoring")
+  }
+  private func openPrivacySettings(_ pane: String) {
+    guard
+      let url = URL(
+        string:
+          "x-apple.systempreferences:com.apple.preference.security?\(pane)")
+    else { return }
+    NSWorkspace.shared.open(url)
+  }
   @objc private func openConfig() {
     if FileManager.default.fileExists(atPath: Paths.config.path) {
       NSWorkspace.shared.open(Paths.config)
@@ -2110,7 +2170,9 @@ struct XMonadMacMain {
       let report = journal.report()
       let info: [String: Any] = [
         "macOS": ProcessInfo.processInfo.operatingSystemVersionString,
-        "accessibility": AXIsProcessTrusted(), "engine": Paths.engine.path,
+        "accessibility": AXIsProcessTrusted(),
+        "inputMonitoring": inputMonitoringGranted(),
+        "stageManager": stageManagerEnabled(), "engine": Paths.engine.path,
         "engineExecutable": FileManager.default.isExecutableFile(atPath: Paths.engine.path),
         "journalExists": FileManager.default.fileExists(atPath: Paths.recovery.path),
         "journalVersion": report.version as Any? ?? NSNull(),

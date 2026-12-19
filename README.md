@@ -74,7 +74,8 @@ System sleep pauses tiling and puts windows back; waking resumes it. A
 session you paused yourself stays paused.
 
 > [!CAUTION]
-> Stage Manager is unsupported.
+> Stage Manager is not tiled: while it is on, XMonadMac pauses and
+> restores its windows. Turn it off to tile.
 
 ## Configure
 
