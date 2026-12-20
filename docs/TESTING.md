@@ -1,11 +1,12 @@
 # Testing
 
 ```sh
-make check                  # all automated checks
+make check                  # all automated checks (CI-safe, no desktop)
 ./scripts/test-portable.sh  # Swift unit tests and static checks
 ./scripts/test.sh           # Haskell tests and NDJSON integration
 make build                  # native SDK and config compilation
-make ax-test                # desktop AX fixture checks (needs permission)
+make ax-test                # desktop AX fixture checks against the running helper
+make device-test            # build + install + ax-test, then restore your config
 ```
 
 Tests use `example/xmonad.hs`, staged in `build/config`, not your personal config.
@@ -30,6 +31,22 @@ delayed minimize, an accessory mode, `hang N`, `post-key` chords and
 ownership, tab groups, a hung app not starving a responsive one, and the
 accessory float path, plus per-screen association with two or more displays
 (skipped on a single-display machine).
+
+## Automated real-machine test
+
+`make device-test` (or `./scripts/test-device.sh`) removes the manual
+steps above: it builds the app and engine from `example/xmonad.hs`, installs
+them, waits for a configured non-dry-run session, runs the AX harness, and
+then recompiles your own config and reloads it into the helper (or stops the
+helper if it was not running), even when the harness fails. A full log
+lands in `build/device-test.log`. It refuses to start while yabai/skhd is
+running or Stage Manager is on, and needs an unlocked desktop with
+Accessibility granted. `--native-spaces` builds the example config with
+`nativeSpaces = True` and runs the native-Spaces checks; `--skip-install`
+runs only the harness against an already-installed example build;
+`--keep-running-config` leaves the test build installed for debugging.
+These checks cannot run in CI: the GitHub runners have no logged-in GUI
+session and no interactive TCC grant, so `make check` stays desktop-free.
 
 ## Recorded results
 

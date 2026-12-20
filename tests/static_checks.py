@@ -130,6 +130,20 @@ check('--allow-desktop' in harness.read_text(),
       'The desktop harness must require explicit consent')
 check('ax-test' in (root/'Makefile').read_text(),
       'The desktop harness needs a make target')
+device_test=root/'scripts/test-device.sh'
+check(device_test.is_file(), 'The automated real-machine test script must exist')
+if device_test.is_file():
+    device=device_test.read_text()
+    check('device-test' in (root/'Makefile').read_text(),
+          'The automated real-machine test needs a make target')
+    check('--allow-desktop' in device,
+          'The device test must pass explicit desktop consent to the harness')
+    check('trap' in device and 'build-engine.sh' in device,
+          'The device test must restore the user config on exit, including failures')
+    check('example/xmonad.hs' in device,
+          'The device test must run the example config, not the personal one')
+    check('test-device' in (root/'docs/TESTING.md').read_text(),
+          'The device test must be documented')
 check('resizeFloor' in ax and 'AXMinSize' in ax,'Resize floor must read AX minimum size')
 check('takeAck' in ax and 'actionFirstSeen' in ax,'Native action acknowledgement missing')
 check('tilingOnly' in engine and 'checkModes' in engine,'Public tiling-only mode missing')
