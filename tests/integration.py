@@ -113,6 +113,10 @@ def run(engine: str) -> None:
         checkpoint = plan['checkpoint']
         assert checkpoint['savedVersion'] == 1
         assert send({'type':'ping'})['type'] == 'pong'
+        # A malformed line is reported and skipped, not fatal: the stream
+        # stays in sync and the next valid event is still answered.
+        p.stdin.write('not json\n'); p.stdin.flush()
+        assert send({'type':'ping'})['type'] == 'pong'
         p.stdin.write('{"type":"exit"}\n'); p.stdin.flush(); p.wait(timeout=5)
         assert p.returncode == 0
         print('PASS: compiled xmonad.hs NDJSON integration (focus/mouse-float/dialog-float/layout/shift/view/checkpoint/ping)')

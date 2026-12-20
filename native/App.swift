@@ -2199,8 +2199,11 @@ struct XMonadMacMain {
           },
         ],
       ]
-      let data = try! JSONSerialization.data(
-        withJSONObject: info, options: [.prettyPrinted, .sortedKeys])
+      guard let data = try? JSONSerialization.data(
+        withJSONObject: info, options: [.prettyPrinted, .sortedKeys]) else {
+        FileHandle.standardError.write(Data("doctor: failed to encode report\n".utf8))
+        exit(1)
+      }
       FileHandle.standardOutput.write(data)
       print("")
       return
@@ -2208,7 +2211,10 @@ struct XMonadMacMain {
     if args.contains("--recover-report") {
       let journal = RecoveryJournal(Paths.recovery, quarantine: false)
       let report = journal.report()
-      let data = try! JSONEncoder().encode(report)
+      guard let data = try? JSONEncoder().encode(report) else {
+        FileHandle.standardError.write(Data("recover-report: failed to encode report\n".utf8))
+        exit(1)
+      }
       FileHandle.standardOutput.write(data)
       print("")
       exit(journal.needsAttention ? 2 : 0)

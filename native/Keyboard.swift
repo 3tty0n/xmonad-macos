@@ -59,7 +59,10 @@ final class KeyboardTap {
     var next: [PhysicalKey: KeyBinding] = [:]
     for k in keys {
       try validateBinding(k)
-      let p = PhysicalKey(code: keyCodeForSym[k.sym]!, mask: k.mask)
+      guard let code = keyCodeForSym[k.sym] else {
+        throw WireError.invalid("Unsupported key binding sym=\(k.sym)")
+      }
+      let p = PhysicalKey(code: code, mask: k.mask)
       guard next[p] == nil else { throw WireError.invalid("Duplicate physical binding") }
       next[p] = k
     }

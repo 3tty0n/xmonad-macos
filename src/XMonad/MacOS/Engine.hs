@@ -18,6 +18,7 @@ import qualified XMonad.StackSet as W
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BSC
 import qualified Data.ByteString.Lazy.Char8 as BL
 import Data.Aeson
 import Data.List (find, nub)
@@ -94,15 +95,21 @@ rescreenWith ds ws aff = (ws { W.current=cur, W.visible=filter ((/=W.screen cur)
                   template Nothing):acc,p)
     scrs = [W.Screen w n (SD (usable d) (display d)) | (n,(d,w)) <- zip [0..] assignments]
     wanted = displayID (W.screenDetail $ W.current ws)
-    cur = fromMaybe (head scrs) $ find ((==wanted) . displayID . W.screenDetail) scrs
+    cur = case find ((==wanted) . displayID . W.screenDetail) scrs of
+            Just s -> s
+            Nothing -> case scrs of
+                         s:_ -> s
+                         [] -> W.current ws
     selectedTags = map (W.tag . W.workspace) scrs
     nextAff = [(d,t) | (d,t) <- aff, d `notElem` map display ds]
               ++ [(displayID (W.screenDetail sc), W.tag (W.workspace sc)) | sc <- scrs]
 
 -- A tag no used list already claims, for the defensive allocation fallbacks.
 freshTag :: [String] -> String
-freshTag used = head [ "_screen_" ++ show n | n <- [(1::Int)..]
-                      , ("_screen_" ++ show n) `notElem` used ]
+freshTag used = case [ "_screen_" ++ show n | n <- [(1::Int)..]
+                      , ("_screen_" ++ show n) `notElem` used ] of
+                  t:_ -> t
+                  [] -> "_screen_1"
 
 rationalRect :: Rectangle -> Rectangle -> W.RationalRect
 rationalRect (Rectangle sx sy sw sh) (Rectangle x y w h) = W.RationalRect
@@ -155,7 +162,6 @@ reconcile snap = do
       -- The helper must support the mode and policy must have asked for it.
       -- An older helper omits the flag, which keeps virtual workspaces.
       native = (nativeSpaces c || fullSpaces c) && snapNativeSpaces snap
-      fullControl = fullSpaces c && native
       tiling = tilingOnly c
       -- A failed or partial Space read keeps the previous world: reverting
       -- to minimization for one generation would journal hides the user did
@@ -270,7 +276,7 @@ adoptSnapshot snap c previous observed native world bindings tiling now = put ba
   , spaceBindings = bindings
   , spaceBindingsPrev = spaceBindings previous
   , spaceSwitchPending = M.filterWithKey
-      (\sid until -> sid `S.notMember` active && until > now)
+      (\sid untilTime -> sid `S.notMember` active && untilTime > now)
       (spaceSwitchPending previous)
   , spaceMovePending =
       if fullSpaces c && native
@@ -466,8 +472,8 @@ admitNewWindows c observed = forM_ (M.elems observed) $ \wi -> do
     -- the same way. Both are overlays, so ask the helper to activate and
     -- raise the newly shown float. A dialog the system already brought to
     -- the front loses nothing: the request keeps it there.
-    ws <- gets windowset
-    when (isOverlayWindow wi && W.member w ws && M.member w (W.floating ws)) $
+    wsNow <- gets windowset
+    when (isOverlayWindow wi && W.member w wsNow && M.member w (W.floating wsNow)) $
       modify $ \st -> st
         { pendingFocus = Just (nextActionId st + 1, w)
         , nextActionId = nextActionId st + 1 }
@@ -544,7 +550,7 @@ reconcileSpaceMembership bindings bindingsPrev prevSpaces native now infos =
           Just from | from /= bound -> do
             let targetSpace = spaceForTag bindings from
                 canMove = native && maybe False (`M.member` bindings) targetSpace
-                expired = maybe False (\(_, until) -> until <= now)
+                expired = maybe False (\(_, untilTime) -> untilTime <= now)
                   (M.lookup w (spaceMovePending s))
                 -- Neither the window's tag nor the bindings explain the
                 -- mismatch, so the Space is authoritative and the tag follows
@@ -578,6 +584,7 @@ reconcileSpaceMembership bindings bindingsPrev prevSpaces native now infos =
                          ++ "); this mode cannot move a window across native Spaces"
                   modify $ \st -> st {windowset = W.shiftWin bound w (windowset st)}
           _ -> pure ()
+        Nothing -> pure ()
       (_, _) -> pure ()
 
 -- Drop move deadlines that succeeded or became irrelevant; keep a failed
@@ -590,7 +597,7 @@ pruneSpaceMoves bindings now infos = modify $ \st ->
         Just sid -> case M.lookup sid bindings of
           Nothing -> True
           Just t -> W.findTag w (windowset st) == Just t
-      keep w (_, until) = until > now && not (resolved w)
+      keep w (_, untilTime) = untilTime > now && not (resolved w)
   in st {spaceMovePending = M.filterWithKey keep (spaceMovePending st)}
 
 -- Follow the active Space of every display: put the workspace bound to that
@@ -607,15 +614,15 @@ followNativeSpaces bindings = do
     Just ds -> do
       let active = activeSpaceIds ds
           pending = M.filterWithKey
-            (\sid until -> sid `S.notMember` active && until > now)
+            (\sid untilTime -> sid `S.notMember` active && untilTime > now)
             (spaceSwitchPending s)
           targets = M.filterWithKey (\d _ ->
             case screenOnDisplay d (windowset s) of
               Just sc -> not (followBlocked pending (W.tag (W.workspace sc)))
               Nothing -> False)
             (nativeTargets ds bindings (windowset s))
-          followBlocked pending shownTag =
-            maybe False (`M.member` pending) (spaceForTag bindings shownTag)
+          followBlocked pendingMap shownTag =
+            maybe False (`M.member` pendingMap) (spaceForTag bindings shownTag)
       modify $ \st -> st
         {windowset = assignScreenTags targets (windowset st)
         ,spaceSwitchPending = pending}
@@ -704,7 +711,6 @@ makePlan = do
   s0 <- get
   now <- io getCurrentTime
   let native = nativeSpacesOn s0
-      fullControl = fullSpaces c && native
       bindings = spaceBindings s0
       desired = if native
                   then desiredSpaces bindings (windowset s0)
@@ -773,8 +779,8 @@ makePlan = do
   -- target does not extend it, so an unavailable backend or API cannot keep
   -- a window stuck off its workspace forever.
   forM_ moveRequests $ \m -> do
-    pending <- gets (M.lookup (moveWindow m) . spaceMovePending)
-    when (maybe True ((/= moveSpace m) . fst) pending) $
+    pendingMove <- gets (M.lookup (moveWindow m) . spaceMovePending)
+    when (maybe True ((/= moveSpace m) . fst) pendingMove) $
       modify $ \st -> st {spaceMovePending = M.insert (moveWindow m)
         (moveSpace m, addUTCTime 3 now) (spaceMovePending st)}
   -- Floating windows that must stay in front of the tiling: system dialogs
@@ -833,8 +839,8 @@ fixForeignWorkspace = do
     Just ds -> case W.current (windowset s) of
       sc -> case M.lookup (displayID (W.screenDetail sc)) (displaySpacesByDisplay ds) of
         Nothing -> pure ()
-        Just display -> do
-          let here = normalSpaceIds display
+        Just disp -> do
+          let here = normalSpaceIds disp
               tag = W.tag (W.workspace sc)
               target = spaceForTag (spaceBindings s) tag
               d = displayID (W.screenDetail sc)
@@ -860,9 +866,9 @@ spaceSwitchTarget s = do
       sc = W.current ws
       d = displayID (W.screenDetail sc)
   target <- spaceForTag (spaceBindings s) (W.tag (W.workspace sc))
-  display <- M.lookup d (displaySpacesByDisplay ds)
-  guard (target `elem` normalSpaceIds display)
-  guard (spaceCurrent display /= target)
+  disp <- M.lookup d (displaySpacesByDisplay ds)
+  guard (target `elem` normalSpaceIds disp)
+  guard (spaceCurrent disp /= target)
   pure (SpaceSwitch d target)
 
 -- Run one screen's layout, keep any layout state it returns, and add the
@@ -1128,7 +1134,7 @@ loop :: XConf -> M.Map (KeyMask,KeySym) (X ()) -> XState -> IO ()
 loop conf keymap s = do
   eof <- hIsEOF stdin
   unless eof $ do
-    line <- BS.hGetLine stdin
+    line <- BSC.hGetLine stdin
     -- NDJSON is line-delimited, so an over-long line is reported and skipped
     -- like any other protocol error; the stream stays in sync.
     if BS.length line > maxLine
@@ -1197,10 +1203,10 @@ handleEvent keymap event = case event of
   -- The answer to a showPrompt request. Only the matching id resumes the
   -- continuation; a result for a prompt that was replaced or cleared with a
   -- new session is dropped. Cancel (no text) drops the action entirely.
-  PromptResultEvent pid mtext -> do
+  PromptResultEvent promptId mtext -> do
     s <- get
     case pendingPrompt s of
-      Just (n, k) | n == pid -> do
+      Just (n, k) | n == promptId -> do
         put s {pendingPrompt=Nothing}
         whenJust mtext k
       _ -> pure ()
