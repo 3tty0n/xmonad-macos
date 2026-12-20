@@ -35,6 +35,7 @@ import TilingOnlyTests (runTilingOnlyTests)
 import MouseResizableTileTests (runMouseResizableTileTests)
 import TwoPanePersistentTests (runTwoPanePersistentTests)
 import WorkspaceNamesTests (runWorkspaceNamesTests)
+import PropertyTests (runPropertyTests)
 import XMonad.Actions.UpdatePointer (updatePointer)
 import XMonad.Actions.Navigation2D
 import XMonad.Util.Loggers
@@ -820,6 +821,7 @@ main = do
   runTilingOnlyTests
   runTwoPanePersistentTests
   runMouseResizableTileTests
+  runPropertyTests
   testUpdatePointer
   testShiftKeepsView
   testPrompt

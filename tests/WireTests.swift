@@ -505,7 +505,45 @@ import Foundation
           "an unparsable XLFD falls back at size 12")
     check(PromptPolicy.font("").pointSize == 12, "an empty font falls back")
   }
+  // Deterministic fuzz: random bytes must never crash the decoders, and a
+  // decoded Plan must carry finite frames. Admission is total over inputs.
+  static func fuzzChecks() {
+    var state: UInt64 = 0x9E3779B97F4A7C15
+    func next() -> UInt64 {
+      state = state &* 6364136223846793005 &+ 1442695040888963407
+      return state >> 33
+    }
+    let alphabet = Array("{\"\":,[]0123456789.eE+-truefalsnAXWindow")
+    for _ in 0..<2000 {
+      let length = Int(next() % 64)
+      let text = String((0..<length).map { _ in alphabet[Int(next() % UInt64(alphabet.count))] })
+      let data = Data(text.utf8)
+      _ = try? JSONDecoder().decode(JSONValue.self, from: data)
+      _ = try? JSONDecoder().decode(Plan.self, from: data)
+      _ = decodeSession(data)
+      if let plan = try? JSONDecoder().decode(Plan.self, from: data) {
+        check(plan.frames.allSatisfy { $0.frame.width > 0 && $0.frame.height > 0 },
+              "fuzz: decoded plan frames are non-empty")
+      }
+    }
+    for _ in 0..<500 {
+      let role = ["AXWindow", "AXTextField", "AXSheet", ""][Int(next() % 4)]
+      let subrole = ["AXStandardWindow", "AXDialog", "AXSheet", ""][Int(next() % 4)]
+      let args = (fullScreen: next() % 2 == 0, position: next() % 2 == 0,
+                  size: next() % 2 == 0, accessory: next() % 2 == 0)
+      let first = windowRoleIsEligible(role: role, subrole: subrole,
+                                       fullScreen: args.fullScreen,
+                                       positionSettable: args.position,
+                                       sizeSettable: args.size, accessory: args.accessory)
+      let second = windowRoleIsEligible(role: role, subrole: subrole,
+                                        fullScreen: args.fullScreen,
+                                        positionSettable: args.position,
+                                        sizeSettable: args.size, accessory: args.accessory)
+      check(first == second, "fuzz: admission is deterministic")
+    }
+  }
   static func main() throws {
+    fuzzChecks()
     spaceChecks()
     displayOrderChecks()
     visibilityChecks()

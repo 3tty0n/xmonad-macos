@@ -969,7 +969,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
       }
       guard configured, !fullScreen, plan.epoch == currentEpoch, plan.generation == latestSent
-      else { return }
+      else {
+        logMessage(
+          "plan rejected reason=\(configured ? (fullScreen ? "fullscreen" : "stale") : "unconfigured")"
+          + " epoch=\(plan.epoch)/\(currentEpoch) generation=\(plan.generation)/\(latestSent)")
+        return
+      }
       // The engine can already produce a plan while the backend probe is
       // running. Applying it would tile and move focus, then the failed probe
       // would pause the session and leave the user somewhere else. Hold every
@@ -979,7 +984,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       {
         if !spacesControlWaitLogged {
           spacesControlWaitLogged = true
-          logMessage("Full Spaces: holding plans until the backend answers")
+          logMessage(
+            "plan rejected reason=spaces-control-unavailable epoch=\(plan.epoch)/\(currentEpoch) generation=\(plan.generation)/\(latestSent)")
         }
         return
       }
