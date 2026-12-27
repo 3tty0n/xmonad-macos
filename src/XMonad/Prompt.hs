@@ -142,12 +142,12 @@ mkXPromptWithReturn t conf compl action = do
   cs <- io $ compl initial
   hist <- XS.gets (\(XPHistory m) -> M.findWithDefault [] label m)
   modify $ \s ->
-    let pid = nextActionId s
-    in s { nextActionId = pid + 1
-         , pendingPrompt = Just (pid, \text ->
+    let promptId = nextActionId s
+    in s { nextActionId = promptId + 1
+         , pendingPrompt = Just (promptId, \text ->
              recordPromptHistory conf label text >> void (action text))
          , commands = commands s ++ [ShowPrompt (PromptRequest
-             { prId = pid
+             { prId = promptId
              , prLabel = label
              , prInitial = initial
              , prCompletions = sorter conf initial cs
@@ -180,8 +180,8 @@ attachPendingPrompt :: (String -> X ()) -> X Bool
 attachPendingPrompt k = do
   s <- get
   case pendingPrompt s of
-    Just (pid, existing) -> do
-      put s {pendingPrompt = Just (pid, \text -> existing text >> k text)}
+    Just (promptId, existing) -> do
+      put s {pendingPrompt = Just (promptId, \text -> existing text >> k text)}
       pure True
     Nothing -> pure False
 

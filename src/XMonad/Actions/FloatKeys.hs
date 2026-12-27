@@ -55,6 +55,6 @@ keysAbsResizeWindow :: ChangeDim -> P -> Window -> X ()
 keysAbsResizeWindow (dx,dy) (ax, ay) w = withFrame w $ \(Rectangle x y ww hh) ->
   let nw = max 1 (ww + dx)
       nh = max 1 (hh + dy)
-      nx = round (fromIntegral (ax * ww + nw * (x - ax)) / fromIntegral ww)
-      ny = round (fromIntegral (ay * hh + nh * (y - ay)) / fromIntegral hh)
+      nx = round ((fromIntegral (ax * ww + nw * (x - ax)) / fromIntegral ww :: Rational))
+      ny = round ((fromIntegral (ay * hh + nh * (y - ay)) / fromIntegral hh :: Rational))
   in floatWithRect w (Rectangle nx ny nw nh)

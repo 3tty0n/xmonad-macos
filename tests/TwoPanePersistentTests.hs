@@ -6,7 +6,7 @@ import qualified XMonad.StackSet as W
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Control.Monad (unless)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 
 check :: String -> Bool -> IO ()
 check name ok = unless ok $ ioError $ userError ("FAIL: " ++ name)
@@ -24,7 +24,7 @@ st0 = XState
   , extensibleState = M.empty, menuBarText = Nothing, unconfirmed = M.empty
   , nativeSpacesOn = False, nativeSpaceWorld = Nothing
   , spaceBindings = M.empty, spaceBindingsPrev = M.empty, spaceSwitchPending = M.empty
-  , spaceMovePending = M.empty }
+  , spaceMovePending = M.empty, pendingPrompt = Nothing, lastMembership = M.empty }
 
 fullRect :: Rectangle
 fullRect = Rectangle 0 0 1000 800
@@ -46,11 +46,10 @@ runTwoPanePersistentTests = do
   check "a vanished slave falls back to the next window" (map fst p4 == [1,2])
   (p5,_) <- lay l3 (W.Stack 1 [] [])
   check "a single window fills the frame" (p5 == [(1,fullRect)])
-  let widthOf l = rect_width . snd . head . fst
-        <$> lay' l
+  let widthOf l = fmap (rect_width . snd) . listToMaybe . fst <$> lay' l
       lay' l = lay l (W.Stack 1 [] [2]) >>= \r -> pure r
       shifted m = fromMaybe l0 (pureMessage l0 (SomeMessage m))
   w0 <- widthOf l0
   w1 <- widthOf (shifted Shrink)
   w2 <- widthOf (shifted Expand)
-  check "Shrink and Expand move the split" (w0 == 500 && w1 == 470 && w2 == 530)
+  check "Shrink and Expand move the split" (w0 == Just 500 && w1 == Just 470 && w2 == Just 530)

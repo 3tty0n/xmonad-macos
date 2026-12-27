@@ -56,4 +56,5 @@ pointerBounds (Rectangle rx ry rw rh) (px, py) (qx, qy) =
     x2' = max x1 x2
     y1' = min y1 y2
     y2' = max y1 y2
+    lerp :: Rational -> Position -> Position -> Position
     lerp r a b = round ((1 - r) * toRational a + r * toRational b)

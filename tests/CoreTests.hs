@@ -14,11 +14,6 @@ import XMonad.Layout.Simplest
 import XMonad.Layout.ResizableTile
 import XMonad.Layout.BinarySpacePartition
 import XMonad.Actions.CycleWS
-import XMonad.Actions.CycleRecentWS
-import XMonad.Actions.DynamicWorkspaces
-import XMonad.Actions.GroupNavigation
-import XMonad.Layout.Mosaic
-import XMonad.Layout.ResizableThreeCol
 import CycleRecentWSTests (runCycleRecentWSTests)
 import DynamicWorkspacesTests (runDynamicWorkspacesTests)
 import FullSpacesTests (runFullSpacesTests)
@@ -40,8 +35,6 @@ import XMonad.Actions.UpdatePointer (updatePointer)
 import XMonad.Actions.Navigation2D
 import XMonad.Util.Loggers
 import XMonad.Util.WorkspaceCompare
-import XMonad.Operations (windows)
-import Data.Bits ((.|.))
 import XMonad.Actions.WithAll
 import XMonad.Actions.RotSlaves
 import XMonad.Actions.SwapWorkspaces
@@ -93,7 +86,7 @@ import System.FilePath (takeDirectory, (</>))
 import System.IO (hClose, openTempFile)
 import XMonad.MacOS.CLI (Paths(..), recompileInstalled)
 import XMonad.Prompt
-  ( XPConfig(..), XPrompt(..), mkXPrompt, mkXPromptWithReturn
+  ( XPrompt(..), mkXPrompt, mkXPromptWithReturn
   , mkComplFunFromList, mkComplFunFromList', getNextOfLastWord, getLastWord
   , skipLastWord, uniqSort, XPHistory(..), attachPendingPrompt )
 import XMonad.Prompt.Input (inputPrompt, (?+))
@@ -171,38 +164,40 @@ main = do
     (sort (map rect_x (cols 3))==map rect_x (cols 3) &&
      and [rect_x a+rect_width a<=rect_x b | (a,b) <- zip (cols 3) (drop 1 (cols 3))])
   check "ThreeCol master is left, ThreeColMid master is centred"
-    (rect_x (head (cols 3))==0 && rect_x (head (mids 3)) > 0)
+    ((rect_x <$> listToMaybe (cols 3)) == Just 0
+     && maybe False ((>0) . rect_x) (listToMaybe (mids 3)))
   check "ThreeCol splits the stacks evenly" (length (cols 5)==5)
   -- Circle: a centred master, satellites around it, focused window last.
-  let circle=pureLayout Circle frame3 (W.Stack 2 [1] [3,4])
+  let circle=pureLayout Circle frame3 (W.Stack (2 :: Window) [1] [3,4])
   check "Circle places every window" (length circle==4)
   check "Circle raises the focused window last" (fst (last circle)==2)
   check "Circle stacks the master under the focused window, satellites below"
     (map fst circle==[4,3,1,2])
   let bigger=fromMaybe Circle (pureMessage Circle (SomeMessage Expand))
-      wide=lookup 1 (pureLayout bigger frame3 (W.Stack 2 [1] [3,4]))
-      base=lookup 1 circle
+      wide=lookup (1 :: Window) (pureLayout bigger frame3 (W.Stack (2 :: Window) [1] [3,4]))
+      base=lookup (1 :: Window) circle
   check "Circle master grows with Expand" (fmap rect_width wide > fmap rect_width base)
   check "Circle master shrinks with Shrink"
-    (fmap rect_width (lookup 1 (pureLayout (fromMaybe Circle $ pureMessage Circle (SomeMessage Shrink))
-       frame3 (W.Stack 2 [1] [3,4]))) < fmap rect_width base)
+    (fmap rect_width (lookup (1 :: Window) (pureLayout (fromMaybe Circle $ pureMessage Circle (SomeMessage Shrink))
+       frame3 (W.Stack (2 :: Window) [1] [3,4]))) < fmap rect_width base)
   check "Circle centres the master"
-    (let Just c=lookup 1 circle
-     in rect_x c > 0 && rect_y c > 24 && rect_width c < 1000)
+    (case lookup (1 :: Window) circle of
+       Just c -> rect_x c > 0 && rect_y c > 24 && rect_width c < 1000
+       Nothing -> False)
   -- Ported contrib layouts: same frame, no gaps, no overlap.
-  let grid n = map snd (pureLayout Grid frame3 (W.Stack 0 [] [1..n-1]))
+  let grid n = map snd (pureLayout Grid frame3 (W.Stack (0 :: Window) [] [1..n-1]))
   check "Grid places every window" (length (grid 4)==4)
   check "Grid area" (sum [rect_width a*rect_height a | a <- grid 4]==800000)
   check "Grid single window fills the frame" (grid 1==[frame3])
   check "Simplest gives every window the frame"
-    (map snd (pureLayout Simplest frame3 (W.Stack 0 [] [1,2]))==replicate 3 frame3)
+    (map snd (pureLayout Simplest frame3 (W.Stack (0 :: Window) [] [1,2]))==replicate 3 frame3)
   let rt = ResizableTall 1 (3/100) (1/2) []
-      heights l = map (rect_height . snd) (pureLayout l frame3 (W.Stack 1 [] [2,3]))
+      heights l = map (rect_height . snd) (pureLayout l frame3 (W.Stack (1 :: Window) [] [2,3]))
   check "ResizableTall splits the stack evenly" (heights rt==[800,400,400])
   check "ResizableTall honours per-window weights"
     (heights (ResizableTall 1 (3/100) (1/2) [1,1.5,1])==[800,480,320])
   (resized,_) <- runX conf initial $ do
-    modify $ \st -> st {windowset=W.insertUp 3 $ W.insertUp 2 $ W.insertUp 1 (windowset st)}
+    modify $ \st2 -> st2 {windowset=W.insertUp 3 $ W.insertUp 2 $ W.insertUp 1 (windowset st2)}
     handleMessage rt (SomeMessage MirrorExpand)
   check "MirrorExpand records a weight for the focused window"
     (maybe False ((>0) . length . resizableSlaves) resized)
@@ -219,12 +214,12 @@ main = do
   let bspRects = map snd (fst bspPlan)
   check "BSP places every window" (length bspRects==3)
   check "BSP tiles the frame without gaps"
-    (sum [rect_width r*rect_height r | r<-bspRects]
+    (sum [rect_width rect*rect_height rect | rect<-bspRects]
      == rect_width frame3*rect_height frame3)
   check "BSP keeps every rectangle inside the frame"
-    (all (\r -> rect_x r>=rect_x frame3 && rect_y r>=rect_y frame3
-             && rect_x r+rect_width r<=rect_x frame3+rect_width frame3
-             && rect_y r+rect_height r<=rect_y frame3+rect_height frame3) bspRects)
+    (all (\rect -> rect_x rect>=rect_x frame3 && rect_y rect>=rect_y frame3
+             && rect_x rect+rect_width rect<=rect_x frame3+rect_width frame3
+             && rect_y rect+rect_height rect<=rect_y frame3+rect_height frame3) bspRects)
   check "BSP survives Show and Read"
     (maybe False (\b -> read (show b) == b) (snd bspPlan))
   -- A message rewrites the tree; run the layout again to see the geometry move.
@@ -300,13 +295,13 @@ main = do
   check "mouse drag focuses observed window" (W.peek (windowset mouseFloat)==Just 2 && focusRequested mouseFloat)
   (mousePlan,_) <- runX conf mouseFloat makePlan
   check "mouse float preserves observed geometry"
-    (lookup 2 [(w,r) | Placement w r <- planFrames mousePlan] == Just (frame $ wi 2 10))
+    (lookup 2 [(w,rect) | Placement w rect <- planFrames mousePlan] == Just (frame $ wi 2 10))
   let movedAcross=snapshot {snapGeneration=2,snapWindows=[wi 1 10,(wi 2 20){frame=Rectangle (-900) 100 500 600},wi 3 20],snapFocused=Just 2}
   (_,crossDisplay) <- runX conf mouseFloat (reconcile movedAcross)
   check "floating drag across displays follows visible workspace" (W.findTag 2 (windowset crossDisplay)==Just "2")
   (crossPlan,_) <- runX conf crossDisplay makePlan
   check "cross-display float keeps observed geometry"
-    (lookup 2 [(w,r) | Placement w r <- planFrames crossPlan] == Just (Rectangle (-900) 100 500 600))
+    (lookup 2 [(w,rect) | Placement w rect <- planFrames crossPlan] == Just (Rectangle (-900) 100 500 600))
   (p2,s3) <- runX conf s2 $ windows (W.greedyView "3") >> makePlan
   check "logical workspace hides old workspace only" (sort (planHide p2)==[1,2])
   check "other monitor remains visible" (map (\(Placement w _) -> w) (planFrames p2)==[3])
@@ -352,7 +347,7 @@ main = do
     (M.member 2 (W.floating $ windowset restored2))
   (restoredPlan,_) <- runX conf restored2 makePlan
   check "re-appearance places the floating window again"
-    (isJust (lookup 2 [(w,r) | Placement w r <- planFrames restoredPlan]))
+    (isJust (lookup 2 [(w,rect) | Placement w rect <- planFrames restoredPlan]))
   -- A window omitted for longer than the grace is dropped exactly as before,
   -- and its removal reaches the layouts only then.
   (_,recState) <- runX conf s1 $ do
@@ -365,7 +360,7 @@ main = do
   (removalsEarly,_) <- runX conf withinGrace (XS.get :: X Removals)
   check "no removal is announced while the omission is within the grace"
     (removalsEarly == Removals [])
-  retained <- foldM (\st g -> snd <$> runX conf st (reconcile (omit2 g)))
+  retained <- foldM (\st2 g -> snd <$> runX conf st2 (reconcile (omit2 g)))
     withinGrace [firstMissing+1 .. lastGrace]
   check "the window stays through the last generation inside the grace"
     (W.member 2 (windowset retained) && M.member 2 (unconfirmed retained))
@@ -377,13 +372,13 @@ main = do
     (removalsLate == Removals [2])
   (_,cycleState) <- runX conf s2 $ sendMessage NextLayout >> sendMessage NextLayout >> sendMessage NextLayout
   -- One screen, so a neighbour workspace is hidden rather than on a monitor.
-  let single=initialState cfg [head displays]
+  let single=initialState cfg [DisplayInfo 10 (Rectangle 0 24 1000 800)]
   -- More ported contrib layouts.
   let stack3 = W.Stack 2 [1] [3]
       rects l = map snd (pureLayout l frame3 stack3)
   check "TwoPane shows master and focus only" (length (rects (TwoPane (3/100) (1/2)))==2)
   check "TwoPane splits the frame"
-    (sum [rect_width r*rect_height r | r <- rects (TwoPane (3/100) (1/2))]==800000)
+    (sum [rect_width rect*rect_height rect | rect <- rects (TwoPane (3/100) (1/2))]==800000)
   check "Accordion places every window" (length (rects Accordion)==3)
   check "Accordion gives the focused window the most room"
     (let hs=map rect_height (rects Accordion) in maximum hs==hs !! 1)
@@ -392,7 +387,7 @@ main = do
   (reflected,_) <- runX conf initial $
     runLayout (W.Workspace "1" (reflectHoriz (Tall 1 (3/100) (1/2))) (Just stack3)) frame3
   check "reflectHoriz mirrors the master to the right"
-    (maximum [rect_x r | (_,r) <- fst reflected]==500)
+    (maximum [rect_x rect | (_,rect) <- fst reflected]==500)
   let toggled=MT.mkToggle (MT.single REFLECTX) (Tall 1 (3/100) (1/2))
       masterX l=do
         (res,_) <- runX conf initial $
@@ -434,8 +429,8 @@ main = do
   check "each display shows its own workspace"
     (map (W.tag . W.workspace) (W.screens $ windowset s1)==["1","2"])
   (twoScreen,_) <- runX conf s1 makePlan
-  let onDisplay10=[r | Placement w r <- planFrames twoScreen, w `elem` [1,2]]
-      onDisplay20=[r | Placement w r <- planFrames twoScreen, w == 3]
+  let onDisplay10=[rect | Placement w rect <- planFrames twoScreen, w `elem` [1,2]]
+      onDisplay20=[rect | Placement w rect <- planFrames twoScreen, w == 3]
   check "windows are placed on the display they appeared on"
     (all ((>=0) . rect_x) onDisplay10 && all ((<0) . rect_x) onDisplay20)
   check "nothing is hidden while both displays are visible" (null (planHide twoScreen))
@@ -462,7 +457,7 @@ main = do
   let oldFocus=snapshot {snapGeneration=2}
       previous=W.peek (windowset s2)
       desired=W.peek (windowset pending)
-      aid=maybe 0 fst (pendingFocus pending)
+      pendingAid=maybe 0 fst (pendingFocus pending)
   check "plan carries a native action id"
     (isJust (planAction focusPlan) && planFocus focusPlan==desired && planFocusForMs focusPlan==400)
   (_,retried) <- runX conf pending (reconcile oldFocus)
@@ -503,10 +498,10 @@ main = do
   check "a sunk window stops being an overlay" (planOverlay sunkPlan==[])
   (_,acked) <- runX conf retried (reconcile $ oldFocus {snapFocused=desired,snapGeneration=3})
   check "focus acknowledgement clears request" (not $ focusRequested acked)
-  (_,expired) <- runX conf pending (handleEvent M.empty (AckEvent aid previous True))
+  (_,expired) <- runX conf pending (handleEvent M.empty (AckEvent pendingAid previous True))
   check "expired ack clears request" (not $ focusRequested expired)
   check "expired ack does not revert focus" (W.peek (windowset expired)==desired)
-  (_,took) <- runX conf pending (handleEvent M.empty (AckEvent aid (Just 3) False))
+  (_,took) <- runX conf pending (handleEvent M.empty (AckEvent pendingAid (Just 3) False))
   check "takeover ack follows a different shown window" (W.peek (windowset took)==Just 3 && not (focusRequested took))
   let ownedAnimation=snapshot {snapGeneration=4,snapFocused=Just 1
         ,snapWindows=[(wi 1 10){ownedHidden=True},(wi 2 10){ownedHidden=True},wi 3 20]}
@@ -561,16 +556,16 @@ main = do
   case restoreCheckpoint cfg 99 displays (windowInfo s3) saved of
     Left _ -> pure ()
     Right _ -> ioError $ userError "FAIL: wrong epoch checkpoint accepted"
-  (_,xs) <- runX conf s3 $ do
+  (_,xsState) <- runX conf s3 $ do
     XS.modify (\(Counter n) -> Counter (n+2))
     XS.put (Scratch 7)
-  (sc,_) <- runX conf xs (XS.gets (\(Scratch n) -> n))
+  (sc,_) <- runX conf xsState (XS.gets (\(Scratch n) -> n))
   check "extensible state get after put" (sc==7)
-  (gone,_) <- runX conf xs (XS.remove (Scratch 0) >> XS.get)
+  (gone,_) <- runX conf xsState (XS.remove (Scratch 0) >> XS.get)
   check "extensible state remove" (gone==Scratch 0)
-  let restart=snapshot {snapRestore=Just (checkpoint xs)}
-  (back,_) <- runX conf initial (reconcile restart >> ((,) <$> XS.get <*> XS.get))
-  check "persistent extension survives restart" (back==(Counter 2,Scratch 0))
+  let restart=snapshot {snapRestore=Just (checkpoint xsState)}
+  (restarted,_) <- runX conf initial (reconcile restart >> ((,) <$> XS.get <*> XS.get))
+  check "persistent extension survives restart" (restarted==(Counter 2,Scratch 0))
   let older=case checkpoint s3 of
         Object o -> Object (KM.delete "savedExtensions" o)
         v -> v
@@ -588,11 +583,11 @@ main = do
   check "hotplug loses no windows" (sort (W.allWindows plugged)==[1,2,3])
   check "hotplug screens unique" (length (nub $ map (W.tag . W.workspace) $ W.screens plugged)==3)
   check "retained display keeps its workspace" (W.tag (W.workspace $ W.current unplugged)=="2")
-  let aff=[(displayID (W.screenDetail sc), W.tag (W.workspace sc)) | sc <- W.screens (windowset s2)]
+  let aff=[(displayID (W.screenDetail screen), W.tag (W.workspace screen)) | screen <- W.screens (windowset s2)]
       (unpluggedRemembered,aff1)=rescreenWith [displays !! 1] (windowset s2) aff
       (replugged,_)=rescreenWith displays unpluggedRemembered aff1
   check "replug restores the remembered workspace"
-    (lookup 10 [(displayID (W.screenDetail sc), W.tag (W.workspace sc)) | sc <- W.screens replugged]
+    (lookup 10 [(displayID (W.screenDetail screen), W.tag (W.workspace screen)) | screen <- W.screens replugged]
      == Just "1")
   (_,ignored) <- runX (XConf (cfg {manageHook=className =? "Terminal" --> doIgnore})) initial (reconcile snapshot)
   check "doIgnore persistent" (null (W.allWindows $ windowset ignored) && S.size (ignoredWindows ignored)==3)
@@ -601,7 +596,7 @@ main = do
   (dialogPlan,dialogSt) <- runX conf initial (reconcile dialogSnap >> makePlan)
   check "dialog is floated" (M.member 4 (W.floating $ windowset dialogSt))
   check "dialog keeps observed geometry"
-    (lookup 4 [(w,r) | Placement w r <- planFrames dialogPlan] == Just (Rectangle 120 80 320 180))
+    (lookup 4 [(w,rect) | Placement w rect <- planFrames dialogPlan] == Just (Rectangle 120 80 320 180))
   check "dialog can hold focus" (W.peek (windowset dialogSt)==Just 4)
   check "dialog is classified for overlay" (planOverlay dialogPlan==[4])
   check "standard window stays tiled" (M.notMember 1 (W.floating $ windowset dialogSt))
@@ -622,9 +617,9 @@ main = do
   check "EZConfig modifiers" (parseKey 68 "M-S-<Return>"==Right (69,xK_Return))
   check "EZConfig rejects multistroke" (case parseKey 68 "M-x M-y" of Left _ -> True; _ -> False)
   check "EZConfig sequence" (parseKeySequence 68 "M-x  C-a <F1>"==Right [(68,120),(4,97),(0,0xffbe)])
-  let mark n=modify (\st -> st {nextActionId=n})
+  let mark n=modify (\st2 -> st2 {nextActionId=n})
       seqMap=mkKeymap cfg [("M-x a",mark 1),("M-x M-s b",mark 2),("M-j",mark 3)]
-      press st m k g=snd <$> runX conf st (handleEvent seqMap (KeyEvent m k g))
+      press st2 m k g=snd <$> runX conf st2 (handleEvent seqMap (KeyEvent m k g))
       bare=initial {commands=[]}
   check "sequences share one prefix" (M.keys seqMap==[(8,106),(8,120)])
   check "prefix conflict reported"
@@ -634,9 +629,9 @@ main = do
   check "submap grabs the next stroke" (commands armed==[GrabKeyboard] && isJust (keyGrab armed))
   fired <- press armed 0 97 True
   check "grabbed stroke runs the submap action" (nextActionId fired==1 && not (isJust (keyGrab fired)))
-  nested <- press armed 8 115 True >>= \st -> press st {commands=[]} 0 98 True
+  nested <- press armed 8 115 True >>= \st2 -> press st2 {commands=[]} 0 98 True
   check "nested submap grabs again" (nextActionId nested==2)
-  aborted <- press armed 0 xK_Escape True >>= \st -> press st 0 97 True
+  aborted <- press armed 0 xK_Escape True >>= \st2 -> press st2 0 97 True
   check "unbound stroke aborts the submap" (nextActionId aborted==0)
   lapsed <- press armed 8 106 False
   check "ungrabbed stroke drops a stale submap" (nextActionId lapsed==3 && not (isJust (keyGrab lapsed)))
@@ -671,7 +666,7 @@ main = do
     (length (pureLayout (spiral (6/7)) (Rectangle 0 0 1000 800) (W.Stack (1::Int) [] [2,3,4]))==4)
   check "ToggleLayouts starts on the second layout"
     (description (toggleLayouts Full (Tall 1 (3/100) (1/2) :: Tall Int))=="Tall")
-  let copied=copy "2" (W.insertUp (1::Int) (W.new () ["1","2"] [()]))
+  let copied=copy "2" (W.insertUp (1::Int) (W.new () ["1","2"] [()])) :: W.StackSet String () Int Int ()
   check "copyWindow tags a window onto another workspace"
     (W.member 1 (W.view "2" copied) && W.member 1 copied)
   check "focusNth' selects by index"
@@ -761,7 +756,7 @@ main = do
      && W.currentTag (windowset padNone)==W.currentTag (windowset padded))
   -- NoBorders: a layout decides per-window border widths, and the plan the
   -- helper receives carries them to the overlay it draws.
-  let base1 = initialState cfg [head displays]
+  let base1 = initialState cfg [DisplayInfo 10 (Rectangle 0 24 1000 800)]
       ws3 = W.focusWindow 1 (foldl (flip W.insertUp) (windowset base1) [1,2,3])
       borderState l ws = base1 {windowset=W.mapWorkspace (\w -> w {W.layout=Layout l}) ws}
       widthOf w p = lookup w [(borderWindow b,borderPixels b) | b <- planBorders p]
@@ -784,17 +779,17 @@ main = do
     (length (planBorders planWide)==3 && all ((==3) . borderPixels) (planBorders planWide))
   -- hasBorder marks one window wherever it is shown, ResetBorder forgets it.
   (planAsked,_) <- runX conf (borderState (smartBorders tallW) ws3) $ do
-    runQuery (hasBorder False) 1
+    _ <- runQuery (hasBorder False) 1
     makePlan
   check "hasBorder hides one window's border" (widthOf 1 planAsked==Just 0)
   check "hasBorder leaves the other borders alone" (widthOf 2 planAsked==Nothing)
   (planReset,_) <- runX conf (borderState (smartBorders tallW) ws3) $ do
-    runQuery (hasBorder False) 1
+    _ <- runQuery (hasBorder False) 1
     broadcastMessage (ResetBorder 1)
     makePlan
   check "ResetBorder forgets the request" (null (planBorders planReset))
   -- Floats: a full-screen float is ambiguous, and a combined rule can subtract.
-  let fullFloat st = st {windowset=W.float 2 (W.RationalRect 0 0 1 1) (windowset st)}
+  let fullFloat st2 = st2 {windowset=W.float 2 (W.RationalRect 0 0 1 1) (windowset st2)}
   (planFloat,_) <- runX conf (fullFloat (borderState (lessBorders OnlyFloat tallW) ws3)) makePlan
   check "OnlyFloat hides a floating window's border" (widthOf 2 planFloat==Just 0)
   (planDiff,_) <- runX conf
@@ -833,10 +828,10 @@ main = do
 navTiles :: XState
 navTiles = base {windowInfo = info, windowset = tiled}
   where
-    base = initialState cfg [head displays]
+    base = initialState cfg [DisplayInfo 10 (Rectangle 0 24 1000 800)]
     info = M.fromList
-      [ (w, (wi w 10) {frame = r})
-      | (w,r) <- [ (1, Rectangle 0 24 320 800)
+      [ (w, (wi w 10) {frame = rect})
+      | (w,rect) <- [ (1, Rectangle 0 24 320 800)
                  , (2, Rectangle 340 24 320 800)
                  , (3, Rectangle 680 24 320 800) ] ]
     tiled = W.focusWindow 1 (foldl (flip W.insertUp) (windowset base) [1,2,3])
@@ -885,9 +880,9 @@ testDirectionalNavigation = do
   -- The float layer is navigated separately, and switchLayer crosses over.
   (_,crossed) <- runX conf navFloating switchLayer
   check "switchLayer crosses to the float layer" (focusedWindow crossed==Just 3)
-  (_,back) <- runX conf navFloating (switchLayer >> switchLayer)
+  (_,back2) <- runX conf navFloating (switchLayer >> switchLayer)
   check "switchLayer returns to the nearest window on the tiled layer"
-    (focusedWindow back==Just 1)
+    (focusedWindow back2==Just 1)
   (_,noFloat) <- runX conf navTiles switchLayer
   check "switchLayer does nothing when nothing is floating" (focusedWindow noFloat==Just 1)
   -- Screens: display 20 sits to the left of display 10.
@@ -910,9 +905,9 @@ testDirectionalNavigation = do
   (_,cycled) <- runX conf navFull (windowGo D False >> windowGo D False >> windowGo D False)
   check "windowGo walks the whole stack under Full"
     (focusedWindow cycled==Just 1)
-  (_,back) <- runX conf cycled (windowGo U False)
+  (_,back3) <- runX conf cycled (windowGo U False)
   check "windowGo U walks the stack back under Full"
-    (focusedWindow back==Just 2)
+    (focusedWindow back3==Just 2)
   (_,upEdge) <- runX conf navFull (windowGo U False)
   check "windowGo U wraps to the far end of the stack under Full"
     (focusedWindow upEdge==Just 2)
@@ -925,8 +920,8 @@ testLoggers :: IO ()
 testLoggers = do
   (name,_) <- runX conf navTiles logCurrent
   check "logCurrent is the workspace tag" (name==Just "1")
-  (title,_) <- runX conf navTiles logTitle
-  check "logTitle is the observed window title" (title==Just "1")
+  (observedTitle,_) <- runX conf navTiles logTitle
+  check "logTitle is the observed window title" (observedTitle==Just "1")
   (layoutName,_) <- runX conf navTiles logLayout
   check "logLayout describes the current layout" (layoutName==Just "Tall")
   (classname,_) <- runX conf navTiles logClassname
@@ -996,7 +991,7 @@ testWorkspacePredicates = do
     (W.currentTag (windowset skipped)=="5")
   -- A group is everything up to the first separator.
   let grouped = cfg {workspaces = ["web-1","web-2","mail-1"]}
-      groupedState = initialState grouped [head displays]
+      groupedState = initialState grouped [DisplayInfo 10 (Rectangle 0 24 1000 800)]
   (_,group) <- runX (XConf grouped) groupedState (moveTo Next (wsTagGroup '-'))
   check "wsTagGroup stays inside the group" (W.currentTag (windowset group)=="web-2")
   -- The sort given to doTo decides the order, not the config.
@@ -1075,7 +1070,7 @@ testUpdatePointer = do
 -- ignored while that window is on a workspace that is not on a screen.
 testShiftKeepsView :: IO ()
 testShiftKeepsView = do
-  let single = initialState cfg [head displays]
+  let single = initialState cfg [DisplayInfo 10 (Rectangle 0 24 1000 800)]
       info = M.fromList [(1, wi 1 10), (2, wi 2 10)]
       started = single
         { windowInfo = info
@@ -1116,7 +1111,7 @@ testPrompt = do
         (\t -> modify (\s -> s {menuBarText = Just t}))
   (_, st) <- runX conf initial run
   check "mkXPrompt queues one ShowPrompt"
-    (length [() | ShowPrompt r <- commands st] == 1)
+    (length [() | ShowPrompt _ <- commands st] == 1)
   let promptCmd = listToMaybe [r | ShowPrompt r <- commands st]
   case promptCmd of
     Nothing -> check "ShowPrompt carries a request" False
@@ -1136,15 +1131,15 @@ testPrompt = do
       check "CenteredAt goes as plain numbers, not a rational object"
         ( "\"centerY\":0.6" `isInfixOf` centered
         && "\"width\":0.5" `isInfixOf` centered)
-      let pid = prId r
+      let resultId = prId r
       check "a pending continuation is registered" (isJust (pendingPrompt st))
-      (_, stale) <- runX conf st (handleEvent M.empty (PromptResultEvent (pid + 100) (Just "git")))
+      (_, stale) <- runX conf st (handleEvent M.empty (PromptResultEvent (resultId + 100) (Just "git")))
       check "a result for another prompt changes nothing"
         (menuBarText stale == Nothing && isJust (pendingPrompt stale))
-      (_, cancelled) <- runX conf st (handleEvent M.empty (PromptResultEvent pid Nothing))
+      (_, cancelled) <- runX conf st (handleEvent M.empty (PromptResultEvent resultId Nothing))
       check "cancel drops the action and the pending slot"
         (menuBarText cancelled == Nothing && isNothing (pendingPrompt cancelled))
-      (_, answered) <- runX conf st (handleEvent M.empty (PromptResultEvent pid (Just "git status")))
+      (_, answered) <- runX conf st (handleEvent M.empty (PromptResultEvent resultId (Just "git status")))
       check "the answer runs the action"
         (menuBarText answered == Just "git status" && isNothing (pendingPrompt answered))
       (hist, _) <- runX conf answered (XS.gets (\(XPHistory m) -> M.lookup "Run: " m))
@@ -1185,7 +1180,7 @@ testPrompt = do
   check "skipLastWord"
     (skipLastWord "foo bar" == "foo " && skipLastWord "solo" == ""
       && skipLastWord "foo " == "foo ")
-  check "uniqSort" (uniqSort ["b","a","b","c"] == ["a","b","c"])
+  check "uniqSort" (uniqSort (["b","a","b","c"] :: [String]) == ["a","b","c"])
   a <- mkComplFunFromList def ["git","github"] "gi"
   b <- mkComplFunFromList def ["git","github"] ""
   check "mkComplFunFromList filters by the typed string" (a == ["git","github"] && null b)

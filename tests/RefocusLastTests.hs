@@ -6,7 +6,6 @@ import XMonad
 import XMonad.Hooks.RefocusLast
 import XMonad.MacOS.Protocol (Plan(..))
 import XMonad.MacOS.Engine (initialState, makePlan)
-import XMonad.Operations (windows)
 import qualified XMonad.StackSet as W
 import Control.Monad (unless, void)
 

@@ -3,6 +3,7 @@ import XMonad
 import XMonad.Hooks.Place
 import qualified XMonad.StackSet as W
 import Control.Monad (unless)
+import Data.Maybe (fromMaybe, listToMaybe)
 import qualified Data.Map.Strict as M
 
 check :: String -> Bool -> IO ()
@@ -55,14 +56,15 @@ runPlaceTests conf initial = do
      && place (smart (1, 1)) screenR [] (0, 0) == Rectangle 800 700 200 100)
   let busy = [Rectangle 0 0 200 100]
       r = place (smart (0, 0)) screenR busy (0, 0)
-  check "smart avoids an occupied corner" (disjoint r (head busy) && inside screenR r)
+  check "smart avoids an occupied corner"
+    (case listToMaybe busy of Just b -> disjoint r b && inside screenR r; Nothing -> False)
   let wall = [Rectangle 0 0 1000 800]
   check "smart stays on screen when everything overlaps"
     (inside screenR (place simpleSmart screenR wall (0, 0)))
   let negBusy = [Rectangle (-1000) (-300) 200 100]
       rn = place simpleSmart leftScreen negBusy (0, 0)
   check "smart works on negative coordinates"
-    (disjoint rn (head negBusy) && inside leftScreen rn)
+    (case listToMaybe negBusy of Just b -> disjoint rn b && inside leftScreen rn; Nothing -> False)
   check "smart ignores windows on another display"
     (place (smart (0, 0)) screenR [Rectangle (-1000) 0 500 500] (0, 0)
        == Rectangle 0 0 200 100)
@@ -99,7 +101,7 @@ runPlaceTests conf initial = do
              r' = Rectangle px py (round (w * 1000)) (round (h * 800))
          in disjoint r' (Rectangle 0 24 300 300) && inside area r'
        Nothing -> False)
-  let lowTag = W.tag (W.workspace (head (W.visible (windowset initial))))
+  let lowTag = fromMaybe "" (fmap (W.tag . W.workspace) (listToMaybe (W.visible (windowset initial))))
       onLeft = floated
         { windowset = W.shiftWin lowTag 7 (windowset floated) }
   (Endo h, _) <- runX conf onLeft (runQuery (placeHook (fixed (1, 1))) 7)

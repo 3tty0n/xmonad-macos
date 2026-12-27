@@ -5,7 +5,6 @@ import XMonad.MacOS.Engine (initialState, makePlan, reconcile, checkpoint, resto
 import XMonad.MacOS.Protocol (InputEvent(..), Plan(..), Snapshot(..), SpaceSwitch(..), Placement(..), WindowMove(..))
 import XMonad.MacOS.Spaces
 import XMonad.Layout.Minimize (minimize, MinimizeMsg(..))
-import XMonad.Operations (sendMessage, windows)
 import qualified XMonad.StackSet as W
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -14,6 +13,7 @@ import Data.Aeson (Value(..), eitherDecode, encode)
 import qualified Data.ByteString.Lazy.Char8 as BL
 import qualified Data.Aeson.KeyMap as KM
 import Data.List (sort)
+import Data.Maybe (listToMaybe)
 
 check :: String -> Bool -> IO ()
 check name ok = unless ok $ ioError $ userError ("FAIL: " ++ name)
@@ -165,10 +165,10 @@ runSpaceTests = do
   let miniCfg = cfg {layoutHook = Layout (minimize (Tall 1 0 0.5 :: Tall Window))}
       miniConf = XConf miniCfg
       miniState = initialState miniCfg [DisplayInfo 10 screen]
-  (_, minimized) <- runX miniConf miniState
+  (_, minimizedState) <- runX miniConf miniState
     (reconcile (snap 1 900 [wi 1 (Just 900), wi 2 (Just 901), wi 3 (Just 901)])
       >> sendMessage (MinimizeWin 1))
-  p4m <- fst <$> runX miniConf minimized makePlan
+  p4m <- fst <$> runX miniConf minimizedState makePlan
   check "a logically minimized window on the active Space is still parked"
     (planHide p4m == [1])
 
@@ -255,11 +255,7 @@ runSpaceTests = do
 
   -- Two displays: each screen follows its own active Space, and switching
   -- one display's Space does not move the other screen or the focus.
-  let shown2 = M.fromList [(10, "1"), (20, "2")]
-      b2 = bindSpaces ["1","2","3"] shown2
-        [DisplaySpaces 10 900 [SpaceInfo 900 0, SpaceInfo 901 0],
-         DisplaySpaces 20 910 [SpaceInfo 910 0]]
-      ws2 = windowset (initialState cfg [DisplayInfo 10 screen, DisplayInfo 20 screen2])
+  let ws2 = windowset (initialState cfg [DisplayInfo 10 screen, DisplayInfo 20 screen2])
       swapped = assignScreenTags (M.fromList [(10, "2"), (20, "1")]) ws2
   check "targeting workspaces across two displays swaps them without duplicates"
     (W.currentTag swapped == "2"
@@ -325,8 +321,9 @@ runSpaceTests = do
   -- Adding a window to a workspace that is not the current one must keep
   -- the windows already above its focused window.
   let stacked = W.view "1" (foldr W.insertUp (W.view "2" (windowset st2)) [4,5,6])
-      stackOf tag ws = W.integrate' . W.stack . head $
-        filter ((== tag) . W.tag) (W.workspaces ws)
+      stackOf tag ws = case listToMaybe (filter ((== tag) . W.tag) (W.workspaces ws)) of
+        Just w -> W.integrate' (W.stack w)
+        Nothing -> []
       before = stackOf "2" stacked
       added = W.insertUpIn "2" 7 stacked
       after = stackOf "2" added
@@ -450,13 +447,14 @@ runSpaceTests = do
   -- not drop them and re-tile them as new on the way back.
   let epochSnap g ep cur ws = Snapshot g ep [DisplayInfo 10 screen] ws (Just 2) Nothing
         True (Just (spaces cur))
-      stackOf tag ws' = W.integrate' . W.stack . head $
-        filter ((== tag) . W.tag) (W.workspaces ws')
-      before = [3, 2, 1 :: Window]
+      stackOfAfter tag ws' = case listToMaybe (filter ((== tag) . W.tag) (W.workspaces ws')) of
+        Just w -> W.integrate' (W.stack w)
+        Nothing -> []
+      beforeAfter = [3, 2, 1 :: Window]
   (_, sw0) <- runX conf st0
     (reconcile (snap 1 900 [wi 1 (Just 900), wi 2 (Just 900), wi 3 (Just 900)]))
   check "the workspace stacks its windows in admission order"
-    (stackOf "1" (windowset sw0) == before)
+    (stackOfAfter "1" (windowset sw0) == beforeAfter)
   (_, sw1) <- runX conf sw0
     (reconcile (epochSnap 2 2 901 [wi 2 (Just 900)]))
   check "a window the switch generation misses stays unconfirmed, not gone"
@@ -466,7 +464,7 @@ runSpaceTests = do
     (reconcile (epochSnap 3 2 901
         [wi 1 (Just 900), wi 2 (Just 900), wi 3 (Just 900)]))
   check "the windows of the switched-away Space keep their stack"
-    (stackOf "1" (windowset sw2) == before)
+    (stackOfAfter "1" (windowset sw2) == beforeAfter)
   check "and are no longer unconfirmed"
     (not (M.member 1 (unconfirmed sw2)) && not (M.member 3 (unconfirmed sw2)))
 

@@ -23,7 +23,6 @@ import qualified XMonad.StackSet as W
 import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import Control.Applicative ((<|>))
-import Data.List (foldl')
 import Data.Maybe (fromJust, fromMaybe, listToMaybe, mapMaybe)
 
 -- A window and where it currently is. The label is a Window or a workspace
@@ -104,14 +103,14 @@ withNavigation2DConfig navConfig xconf =
 -- | Store the configuration and add the usual bindings in one step.
 navigation2D :: Navigation2DConfig -> (KeySym, KeySym, KeySym, KeySym)
              -> [(KeyMask, Direction2D -> Bool -> X ())] -> Bool -> XConfig l -> XConfig l
-navigation2D navConfig keys modifiers wrap =
-  additionalNav2DKeys keys modifiers wrap . withNavigation2DConfig navConfig
+navigation2D navConfig keySyms modifiers wrap =
+  additionalNav2DKeys keySyms modifiers wrap . withNavigation2DConfig navConfig
 
 -- | The same, with Emacs-style key descriptions.
 navigation2DP :: Navigation2DConfig -> (String, String, String, String)
               -> [(String, Direction2D -> Bool -> X ())] -> Bool -> XConfig l -> XConfig l
-navigation2DP navConfig keys modifiers wrap =
-  additionalNav2DKeysP keys modifiers wrap . withNavigation2DConfig navConfig
+navigation2DP navConfig keyStrings modifiers wrap =
+  additionalNav2DKeysP keyStrings modifiers wrap . withNavigation2DConfig navConfig
 
 -- | Bind the four directions, for each modifier and action given.
 additionalNav2DKeys :: (KeySym, KeySym, KeySym, KeySym)
@@ -206,10 +205,10 @@ actOnScreens act wrap = withWindowSet $ \winset -> do
 navigableWindows :: Bool -> WindowSet -> X ([WinRect],[WinRect])
 navigableWindows wrap winset = do
   info <- gets windowInfo
-  let rects = [ (w, frame)
+  let rects = [ (w, rect)
               | sc <- sortedScreens winset
               , w <- W.integrate' (W.stack (W.workspace sc))
-              , Just frame <- [frame <$> M.lookup w info] ]
+              , Just rect <- [frame <$> M.lookup w info] ]
   pure $ L.partition (\(w,_) -> M.member w (W.floating winset)) (addWrapping winset wrap rects)
 
 -- Focus the window whose centre is nearest, breaking ties by stack order.
@@ -353,15 +352,15 @@ swap win winset = W.focusWindow cur $ foldl' (flip W.focusWindow) rebuilt newFoc
   where
     cur = fromJust (W.peek winset)
     screens = W.screens winset
-    workspaces = map W.workspace screens
-    focused = mapMaybe (fmap W.focus . W.stack) workspaces
-    windowLists = map (W.integrate' . W.stack) workspaces
+    wsList = map W.workspace screens
+    focused = mapMaybe (fmap W.focus . W.stack) wsList
+    windowLists = map (W.integrate' . W.stack) wsList
     exchange x | x == cur = win
                | x == win = cur
                | otherwise = x
     newFocused = map exchange focused
     newLists = map (map exchange) windowLists
-    newWorkspaces = zipWith (\ws wns -> ws {W.stack = W.differentiate wns}) workspaces newLists
+    newWorkspaces = zipWith (\ws wns -> ws {W.stack = W.differentiate wns}) wsList newLists
     newScreens = zipWith (\sc ws -> sc {W.workspace = ws}) screens newWorkspaces
     rebuilt = case newScreens of
       (s:ss) -> winset {W.current = s, W.visible = ss}

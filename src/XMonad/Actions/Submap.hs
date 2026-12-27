@@ -15,6 +15,6 @@ submapDefault :: X () -> M.Map (KeyMask,KeySym) (X ()) -> X ()
 submapDefault = submapDefaultWithKey . const
 
 submapDefaultWithKey :: ((KeyMask,KeySym) -> X ()) -> M.Map (KeyMask,KeySym) (X ()) -> X ()
-submapDefaultWithKey def keys = modify $ \s -> s
-  { keyGrab = Just (\k -> M.findWithDefault (def k) k keys)
+submapDefaultWithKey def keyMap = modify $ \s -> s
+  { keyGrab = Just (\k -> M.findWithDefault (def k) k keyMap)
   , commands = commands s ++ [GrabKeyboard | null (keyGrab s)] }

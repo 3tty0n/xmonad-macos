@@ -3,6 +3,7 @@ import XMonad
 import XMonad.Actions.SpawnOn
 import XMonad.MacOS.Engine (initialState)
 import qualified Data.Map.Strict as M
+import Data.Maybe (fromMaybe, listToMaybe)
 import qualified XMonad.StackSet as W
 import Control.Monad (unless)
 
@@ -43,7 +44,7 @@ runSpawnOnTests = do
 
   (pids, st) <- runX conf (withWindow 0) (spawnOn "2" "sleep 1" >> spawnedPids)
   check "spawnOn records the spawned pid" (length pids == 1)
-  let p = head pids
+  let p = fromMaybe 0 (listToMaybe pids)
   (Endo f, st') <- runX conf st { windowInfo = M.singleton 7 (info p) }
                      (runQuery manageSpawn 7)
   check "manageSpawn applies the hook for the spawned pid"

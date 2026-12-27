@@ -1,7 +1,6 @@
 -- Adapted from xmonad-contrib XMonad.Actions.SwapWorkspaces (BSD-3-Clause),
 -- Copyright (c) Devin Mullins and the Xmonad Community.
 module XMonad.Actions.SwapWorkspaces (swapWith, swapWithCurrent, swapWorkspaces) where
-import XMonad.Core
 import qualified XMonad.StackSet as W
 
 -- Exchange the contents of two workspaces, leaving the tags where they are on

@@ -6,7 +6,7 @@ import qualified XMonad.StackSet as W
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Control.Monad (unless)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 
 check :: String -> Bool -> IO ()
 check name ok = unless ok $ ioError $ userError ("FAIL: " ++ name)
@@ -24,7 +24,7 @@ st0 = XState
   , extensibleState = M.empty, menuBarText = Nothing, unconfirmed = M.empty
   , nativeSpacesOn = False, nativeSpaceWorld = Nothing
   , spaceBindings = M.empty, spaceBindingsPrev = M.empty, spaceSwitchPending = M.empty
-  , spaceMovePending = M.empty }
+  , spaceMovePending = M.empty, pendingPrompt = Nothing, lastMembership = M.empty }
 
 fullRect :: Rectangle
 fullRect = Rectangle 0 0 1000 800
@@ -47,11 +47,11 @@ send l m = do
 runMouseResizableTileTests :: IO ()
 runMouseResizableTileTests = do
   let l0 = mouseResizableTile :: MRT
-      get l n = fst <$> place l n 0
+      getRects l n = fst <$> place l n 0
       hs = map rect_height
-  r1 <- get l0 1
+  r1 <- getRects l0 1
   check "a single window fills the frame" (r1 == [fullRect])
-  r3 <- get l0 3
+  r3 <- getRects l0 3
   check "default gap 6: master and two slaves"
     (r3 == [ Rectangle 0 0 497 800, Rectangle 503 0 497 397
            , Rectangle 503 403 497 397 ])
@@ -72,24 +72,25 @@ runMouseResizableTileTests = do
   check "ShrinkSlave on a lone master does nothing"
     =<< ((== [397,397]) <$> slaveHeights lsm 0)
   lm <- send l0 (SetMasterFraction (3/5))
-  rm <- get lm 2
-  check "SetMasterFraction moves the divider" (rect_width (head rm) == 597)
+  rm <- getRects lm 2
+  check "SetMasterFraction moves the divider"
+    (case listToMaybe rm of Just r -> rect_width r == 597; Nothing -> False)
   lx <- send l0 Expand
-  rx <- get lx 2
+  rx <- getRects lx 2
   check "Expand widens the master by fracIncrement"
-    (rect_width (head rx) == 527)
+    (case listToMaybe rx of Just r -> rect_width r == 527; Nothing -> False)
   ln <- send l0 (SetRightSlaveFraction 0 (1/4))
-  rn <- get ln 3
+  rn <- getRects ln 3
   check "SetRightSlaveFraction sets the first slave share"
     (map rect_height (drop 1 rn) == [197,597])
   lz <- send l0 (IncMasterN (-1))
-  rz <- get lz 2
+  rz <- getRects lz 2
   check "nmaster 0 puts every window in one column" (map rect_x rz == [0,0])
   lb <- send (l0 {draggerType = BordersDragger}) (SetMasterFraction (1/2))
-  rb <- get lb 2
+  rb <- getRects lb 2
   check "BordersDragger leaves no gap"
     (rb == [Rectangle 0 0 500 800, Rectangle 500 0 500 800])
-  rmir <- get mouseResizableTileMirrored 2
+  rmir <- getRects mouseResizableTileMirrored 2
   check "mirrored layout stacks top and bottom"
     (rmir == [Rectangle 0 0 1000 397, Rectangle 0 403 1000 397])
   check "mirrored description" (description (mouseResizableTileMirrored :: MRT)

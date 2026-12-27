@@ -4,14 +4,12 @@ import XMonad
 import XMonad.MacOS (createSpace, destroyCurrentSpace)
 import XMonad.MacOS.Engine (checkModes, initialState, makePlan, reconcile)
 import XMonad.MacOS.Protocol
-  (InputEvent(..), Plan(..), Placement(..), Snapshot(..), WindowMove(..),
-   commandJSON)
+  (Plan(..), Snapshot(..), WindowMove(..), commandJSON)
 import qualified XMonad.StackSet as W
 import qualified Data.Map.Strict as M
 import Control.Monad (unless)
 import Data.Aeson (Value(..), eitherDecode, encode)
 import qualified Data.Aeson.KeyMap as KM
-import qualified Data.ByteString.Lazy.Char8 as BL
 import Data.Time.Clock (addUTCTime, getCurrentTime)
 
 check :: String -> Bool -> IO ()

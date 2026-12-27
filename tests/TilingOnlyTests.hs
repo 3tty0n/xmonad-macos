@@ -4,7 +4,6 @@ import XMonad
 import XMonad.Layout.Minimize (minimize, MinimizeMsg(..))
 import XMonad.MacOS.Engine (checkModes, initialState, makePlan, reconcile)
 import XMonad.MacOS.Protocol (Plan(..), Placement(..), Snapshot(..))
-import XMonad.Operations (sendMessage)
 import qualified XMonad.StackSet as W
 import qualified Data.Map.Strict as M
 import Control.Monad (unless)
@@ -124,9 +123,9 @@ runTilingOnlyTests = do
   let miniCfg = cfg {layoutHook = Layout (minimize (Tall 1 0 0.5 :: Tall Window))}
       miniConf = XConf miniCfg
       miniState = initialState miniCfg [DisplayInfo 10 screen]
-  (_, minimized) <- runX miniConf miniState
+  (_, minimizedState) <- runX miniConf miniState
     (reconcile (snap 1 1 [w1, w2]) >> sendMessage (MinimizeWin 1))
-  p5 <- planOf miniConf minimized
+  p5 <- planOf miniConf minimizedState
   check "a tiling-only plan never asks for a hide"
     (planHide p5 == [] && map (\(Placement w _) -> w) (planFrames p5) == [2])
 

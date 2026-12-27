@@ -95,8 +95,8 @@ instance LayoutClass Mosaic a where
           pure (Just $ equalShares l)
     | Just (SetMosaicResizeFactor factor) <- fromMessage ms =
         pure $ case l of
-          Mosaic state _ shares | factor > 1 && factor /= delta ->
-            Just (Mosaic state factor shares)
+          Mosaic mstate _ shares | factor > 1 && factor /= delta ->
+            Just (Mosaic mstate factor shares)
           _ -> Nothing
     | Just Expand <- fromMessage ms = changeFocused (*delta) >> pure Nothing
     | Just Shrink <- fromMessage ms = changeFocused (/delta) >> pure Nothing
@@ -116,7 +116,7 @@ instance LayoutClass Mosaic a where
       ss' = maybe ss (either (const ss) (const ssExt)) (zipRemain ss ssExt)
 
 equalShares :: Mosaic a -> Mosaic a
-equalShares (Mosaic state factor shares) = Mosaic state factor (map (const 1) shares)
+equalShares (Mosaic mstate factor shares) = Mosaic mstate factor (map (const 1) shares)
 
 -- The index of the arrangement the aspect state selects; the middle one when
 -- there is no override.

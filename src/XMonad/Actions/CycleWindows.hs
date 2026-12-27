@@ -46,6 +46,8 @@ rotUnfocusedDown = windows . W.modify' $ rotUnfocused' rotDown
 rotUnfocused' :: ([a] -> [a]) -> W.Stack a -> W.Stack a
 rotUnfocused' _ s@(W.Stack _ [] []) = s
 rotUnfocused' f s@(W.Stack _ [] _) = rotSlaves' f s
-rotUnfocused' f (W.Stack t ls@(l:ll) rs) = W.Stack t (reverse revls') rs'
-  where master:revls = reverse (l:ll)
-        (revls',rs') = splitAt (length ls) (f $ master:revls ++ rs)
+rotUnfocused' f (W.Stack t ls@(l:ll) rs) = case reverse (l:ll) of
+  master:revls ->
+    let (revls', rs') = splitAt (length ls) (f $ master:revls ++ rs)
+    in W.Stack t (reverse revls') rs'
+  [] -> W.Stack t ls rs

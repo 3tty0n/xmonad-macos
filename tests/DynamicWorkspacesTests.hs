@@ -70,7 +70,7 @@ runDynamicWorkspacesTests = do
 
   -- The prompt entry points: the engine queues a ShowPrompt and the answer
   -- arrives as a later event, which is where the workspace action runs.
-  let answer pid text = handleEvent M.empty (PromptResultEvent pid text)
+  let answer resultId text = handleEvent M.empty (PromptResultEvent resultId text)
       promptId st = maybe 0 prId (listToMaybe [r | ShowPrompt r <- commands st])
   (_, selQ) <- runX conf base (selectWorkspace def)
   (_, sel) <- runX conf selQ (answer (promptId selQ) (Just "2"))

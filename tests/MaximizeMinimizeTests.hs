@@ -6,7 +6,6 @@ import XMonad.Layout.Maximize
 import XMonad.Layout.Minimize
 import XMonad.MacOS.Engine (initialState, makePlan)
 import XMonad.MacOS.Protocol (Placement(..), Plan(..))
-import XMonad.Operations (sendMessage)
 import qualified XMonad.StackSet as W
 import Control.Monad (unless)
 

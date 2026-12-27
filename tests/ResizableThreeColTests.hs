@@ -45,6 +45,8 @@ baseState = XState
   , spaceBindingsPrev = M.empty
   , spaceSwitchPending = M.empty
   , spaceMovePending = M.empty
+  , pendingPrompt = Nothing
+  , lastMembership = M.empty
   }
   where plain = ResizableThreeCol 1 (3/100) (1/2) []
 
@@ -56,11 +58,11 @@ mirrorState = baseState
 
 runResizableThreeColTests :: IO ()
 runResizableThreeColTests = do
-  let frame = Rectangle 0 24 1000 800
+  let frameRect = Rectangle 0 24 1000 800
       plain = ResizableThreeCol 1 (3/100) (1/2) [] :: ResizableThreeCol Window
       mid = ResizableThreeColMid 1 (3/100) (1/2) [] :: ResizableThreeCol Window
       stack n = W.Stack (1 :: Window) [] [2..n]
-      placed l n = pureLayout l frame (stack n)
+      placed l n = pureLayout l frameRect (stack n)
       area rs = sum [rect_width r * rect_height r | (_,r) <- rs]
   check "every window is placed" (length (placed plain 5) == 5)
   check "three windows make three columns"
@@ -80,7 +82,7 @@ runResizableThreeColTests = do
   -- A mirror message reaches the focused slave, whose weight is in the
   -- flattened list, and changes only that window's height.
   let mstack = W.Stack (2 :: Window) [1] [3,4,5]
-      heightOf l = fmap rect_height (lookup 2 (pureLayout l frame mstack))
+      heightOf l = fmap rect_height (lookup 2 (pureLayout l frameRect mstack))
       slaveHeight ml = heightOf (fromMaybe plain ml)
   (shrunkL,_) <- runX conf mirrorState (handleMessage plain (SomeMessage MirrorShrink))
   (grownL,_)  <- runX conf mirrorState (handleMessage plain (SomeMessage MirrorExpand))
