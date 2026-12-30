@@ -291,6 +291,51 @@ main = do
      && W.lookupWorkspace 1 (windowset viewed)==Just "2")
   check "three windows laid out" (length (planFrames p1)==3 && null (planHide p1))
   (_,mouseFloat) <- runX conf s2 (floatObservedWindow 2)
+  let fullScreenRect = W.RationalRect 0 0 1 1
+      smallFloat = W.RationalRect (1/10) (1/10) (1/3) (1/3)
+      seedRestore = s1 {windowset = W.float 1 fullScreenRect
+        (W.float 2 smallFloat (windowset s1))}
+      restoreSnap = snapshot {snapGeneration=1,snapEpoch=1
+        ,snapRestore=Just (checkpoint seedRestore)}
+  (_,restoredFloats) <- runX conf initial (reconcile restoreSnap)
+  check "a restored full-screen float is tiled with another window"
+    (M.notMember 1 (W.floating $ windowset restoredFloats))
+  check "a restored small float stays floating"
+    (M.member 2 (W.floating $ windowset restoredFloats))
+  let move2To1 = M.fromList [((0,0), windows (W.shiftWin "1" 2))]
+      move1To1 = M.fromList [((0,0), windows (W.shiftWin "1" 1))]
+      float1 = M.fromList [((0,0), windows (W.float 1 fullScreenRect))]
+      seedMove = s1 {windowset = W.float 1 fullScreenRect
+        (W.view "1" (W.shiftWin "2" 2 (W.delete 3 (windowset s1))))}
+  (_,movedState) <- runX conf seedMove
+    (handleEvent move2To1 (KeyEvent 0 0 False))
+  (movePlan,_) <- runX conf movedState makePlan
+  check "moving a window to a full-screen float's workspace tiles both"
+    (M.notMember 1 (W.floating $ windowset movedState)
+     && sort [w | Placement w _ <- planFrames movePlan, w <= 2] == [1,2]
+     && let rects = [rect | Placement w rect <- planFrames movePlan, w <= 2]
+        in length (nub rects) == 2 && all ((<1000) . rect_width) rects)
+  let seedMovedFloat = s1 {windowset = W.float 1 fullScreenRect
+        (W.view "1" (W.shiftWin "2" 1 (W.delete 3 (windowset s1))))}
+  (_,otherState) <- runX conf seedMovedFloat
+    (handleEvent move1To1 (KeyEvent 0 0 False))
+  (otherPlan,_) <- runX conf otherState makePlan
+  check "a full-screen float moved from another workspace joins the tiling"
+    (M.notMember 1 (W.floating $ windowset otherState)
+     && sort [w | Placement w _ <- planFrames otherPlan, w <= 2] == [1,2])
+  let dialogSeed = seedMove {windowInfo = M.insert 1
+        ((wi 1 10) {subroleText = "AXDialog"}) (windowInfo s1)}
+  (_,dialogMoved) <- runX conf dialogSeed
+    (handleEvent move2To1 (KeyEvent 0 0 False))
+  (dialogMovePlan,_) <- runX conf dialogMoved makePlan
+  check "a full-screen dialog-style float is tiled when its workspace gains a window"
+    (M.notMember 1 (W.floating $ windowset dialogMoved)
+     && sort [w | Placement w _ <- planFrames dialogMovePlan, w <= 2] == [1,2]
+     && let rects = [rect | Placement w rect <- planFrames dialogMovePlan, w <= 2]
+        in length (nub rects) == 2 && all ((<1000) . rect_width) rects)
+  (_,keptFloat) <- runX conf s1 (handleEvent float1 (KeyEvent 0 0 False))
+  check "floating without adding a workspace window preserves the float"
+    (M.member 1 (W.floating $ windowset keptFloat))
   check "mouse drag floats observed window" (M.member 2 (W.floating $ windowset mouseFloat))
   check "mouse drag focuses observed window" (W.peek (windowset mouseFloat)==Just 2 && focusRequested mouseFloat)
   (mousePlan,_) <- runX conf mouseFloat makePlan

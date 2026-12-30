@@ -62,13 +62,13 @@ def run(engine: str) -> None:
                 # stack order is the only thing that tells them apart.
                 plan = send({'type': 'pointerFocus', 'wid': 1})
                 assert plan['focus'] == 1, plan
-                plan = key(ord('f'))
+                plan = key(ord('t'))
                 assert plan['focus'] == 1, plan
                 plan = key(0xff54)
                 assert plan['focus'] == 2, plan
                 plan = key(0xff54)
                 assert plan['focus'] == 1, plan
-                plan = key(ord('f'))
+                plan = key(ord('t'))
                 assert plan['focus'] == 1, plan
                 assert 1 in plan['floating'], plan
                 plan = send({'type': 'pointerFocus', 'wid': 2})

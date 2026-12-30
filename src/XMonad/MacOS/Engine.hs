@@ -148,6 +148,47 @@ floatResizeRefusers = do
         modify $ \st -> st {windowset = W.float w (clampedRect
           (rationalRect area (frame wi))) (windowset st)}
 
+workspaceMembers :: WindowSet -> M.Map WorkspaceId (S.Set Window)
+workspaceMembers ws = M.fromList
+  [ (W.tag workspace, S.fromList (W.integrate' (W.stack workspace)))
+  | workspace <- W.workspaces ws ]
+
+fullScreenFloat :: W.RationalRect -> Bool
+fullScreenFloat (W.RationalRect x y w h) =
+  w >= 9/10 && h >= 9/10 && x <= 1/10 && y <= 1/10
+  && x + w >= 9/10 && y + h >= 9/10
+
+retileGainedWorkspaces :: M.Map WorkspaceId (S.Set Window) -> X ()
+retileGainedWorkspaces before = do
+  c <- asks config
+  ws <- gets windowset
+  infos <- gets windowInfo
+  pending <- gets (M.keysSet . unconfirmed)
+  let after = workspaceMembers ws
+      gained workspace =
+        case M.lookup (W.tag workspace) after of
+          Nothing -> False
+          Just members ->
+            let active = S.filter (`S.notMember` pending) members
+                old = fromMaybe S.empty (M.lookup (W.tag workspace) before)
+            in S.size active > 1 && not (S.isSubsetOf members old)
+      candidates = nub
+        [ w
+        | workspace <- W.workspaces ws
+        , gained workspace
+        , w <- W.integrate' (W.stack workspace)
+        , Just rr <- [M.lookup w (W.floating ws)]
+        , fullScreenFloat rr
+        , S.notMember w pending
+        , Just wi <- [M.lookup w infos]
+        , not (windowResists wi)
+        ]
+  stale <- fmap concat $ forM candidates $ \w -> do
+    pinned <- runQuery (alwaysOnTop c) w
+    pure [w | not pinned]
+  unless (null stale) $
+    modify $ \st -> st {windowset = foldr W.sink (windowset st) stale}
+
 -- Fold one observation of the world into policy state. Each step is a
 -- separate function below, in the order they must run: adopt the snapshot,
 -- restore a checkpoint, follow the user's own moves, admit new windows,
@@ -156,6 +197,7 @@ reconcile :: Snapshot -> X ()
 reconcile snap = do
   c <- asks config
   previous <- get
+  let beforeMembers = workspaceMembers (windowset previous)
   now <- io getCurrentTime
   let restarted = snapEpoch snap /= epoch previous
       observed = observedWindows snap
@@ -232,6 +274,7 @@ reconcile snap = do
         _ -> s
   followObservedFocus snap observed
   floatResizeRefusers
+  retileGainedWorkspaces beforeMembers
   modify $ \s -> s {nativeFocus=snapFocused snap}
   unless restarted $ do
     now' <- gets windowset
@@ -1158,7 +1201,13 @@ loop conf keymap s = do
   where maxLine = 1048576
 
 handleEvent :: M.Map (KeyMask,KeySym) (X ()) -> InputEvent -> X ()
-handleEvent keymap event = case event of
+handleEvent keymap event = do
+  before <- gets (workspaceMembers . windowset)
+  dispatchEvent keymap event
+  retileGainedWorkspaces before
+
+dispatchEvent :: M.Map (KeyMask,KeySym) (X ()) -> InputEvent -> X ()
+dispatchEvent keymap event = case event of
   SnapshotEvent snap -> reconcile snap
   -- While a prompt is open the user's attention belongs to it: a hover, a
   -- click on another window, or a mod-drag must not raise, float or refocus
