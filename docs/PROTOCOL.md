@@ -8,8 +8,11 @@ lines over 1 MiB are rejected.
 The engine speaks first:
 
 ```json
-{"type":"configure","protocol":1,"keys":[{"mask":8,"sym":106}],"mouseMask":8,"mouse":[{"mask":8,"button":1,"action":"move"},{"mask":8,"button":3,"action":"resize"}],"borderWidth":1,"borderColor":"#ff0000","normalBorderColor":"#dddddd","focusFollowsMouse":true,"nativeSpaces":false}
+{"type":"configure","protocol":1,"keys":[{"mask":8,"sym":106}],"mouseMask":8,"mouse":[{"mask":8,"button":1,"action":"move"},{"mask":8,"button":3,"action":"resize"}],"borderWidth":1,"borderColor":"#ff0000","normalBorderColor":"#dddddd","focusFollowsMouse":true,"nativeSpaces":false,"tilingOnly":false,"parkOnly":false,"fullSpaces":false}
 ```
+
+`tilingOnly`, `parkOnly` and `fullSpaces` are always sent by the engine and
+default to `false` when absent.
 
 `mask`: Shift=1, Control=4, Option=8, Command=64 (0 rejected); `sym` is a
 keysym on a physical key; `borderWidth` 0 turns overlays off.
@@ -47,8 +50,9 @@ intent. `generation` and `epoch` must match or the plan is dropped;
 `tilingOnly` ignores `hide`. `borders` overrides widths for this plan only.
 `floating` lists placed floats bottom to top; `overlay` is the subset that
 stays in front of the tiling. `activateSpace` selects a native Space;
-`moveWindows` asks the backend to move windows, reverted after three seconds
-on failure.
+`moveWindows` asks for a cross-Space move — through the external backend
+under `fullSpaces`, through the WindowManagement bridge under
+`nativeSpaces` — reverted after three seconds on failure.
 
 ### External Spaces backend
 

@@ -86,8 +86,11 @@ Space are retained, never parked or minimized.
 as a real chord from a private event source, immediately; a later target
 replaces an earlier pending one, and a failed chord is retried once after the
 modifier clears. The path needs those shortcuts enabled and covers the first
-nine ordinary Spaces. Read-only mode cannot move a window between Spaces:
-`M-S-n` and `doShift` are undone on the next snapshot, with a log entry.
+nine ordinary Spaces. Space reading is read-only, but cross-Space moves are
+not: `M-S-n` and `doShift` move the window through the WindowManagement
+bridge. A move that never lands is reverted to the source workspace after a
+three-second deadline, with a log entry; if the bridge is unavailable the
+same fallback applies.
 
 ### Public tiling-only Spaces (Option B)
 

@@ -16,12 +16,14 @@ Space, switch without animation, or move a window between Spaces; combining
 logical tags with native Spaces costs a Dock restore animation and leaves
 same-PID/same-frame windows across Spaces indistinguishable.
 
-## Option A: read-only private CGS/SLS, SIP enabled
+## Option A: private CGS/SLS (read-only reads, bridged moves), SIP enabled
 
 Read Space identity and membership through `_AXUIElementGetWindow`,
 `CGSCopyManagedDisplaySpaces` and `CGSCopySpacesForWindows`, and bind one
-Space to one workspace. Instant restore, per-Space memory and exact identity
-follow; the cost is private interfaces. **Implemented opt-in; see below.**
+Space to one workspace. Cross-Space moves use the WindowManagement bridge
+below; reading stays read-only. Instant restore, per-Space memory and exact
+identity follow; the cost is private interfaces. **Implemented opt-in; see
+below.**
 
 ## Option B: public APIs only, SIP enabled
 
@@ -37,8 +39,9 @@ SIP and maintained offsets. **Implemented as a client/control plane only.**
 
 ## Option A as implemented
 
-Runtime-loaded read-only symbols (a missing one falls back to virtual
-workspaces); exact `(CGWindowID, SpaceID)` identity; one Space per workspace
+Runtime-loaded symbols (a missing read symbol falls back to virtual
+workspaces; a missing move bridge degrades only cross-Space moves);
+exact `(CGWindowID, SpaceID)` identity; one Space per workspace
 tag, numbered like Mission Control's Desktops; the screen follows its
 display's active Space while other Spaces' windows are retained;
 `activateSpace` forwards Control-`1`…`9`; `M-S-<n>` moves through the bridged

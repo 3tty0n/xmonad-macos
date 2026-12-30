@@ -8,8 +8,10 @@ xmonad.hs → Haskell engine ⇄ NDJSON ⇄ signed Swift helper → macOS window
 - **Swift:** public AX, AppKit and event taps; AX mutations run on a serial
   queue, never on the event-tap thread.
 - No XQuartz, X11 proxy, Dock injection or SIP changes; the opt-in
-  `nativeSpaces` mode adds read-only SkyLight symbols
-  ([SPACES.md](SPACES.md)).
+  `nativeSpaces` mode adds runtime-loaded SkyLight symbols: Space identity
+  and membership are read read-only, cross-Space moves go through a
+  WindowManagement bridge ([SPACES.md](SPACES.md), authoritative for the
+  Spaces modes).
 
 ## Windows and workspaces
 

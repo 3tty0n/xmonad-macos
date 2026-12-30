@@ -13,10 +13,12 @@ Haskell and drives a signed Swift helper that moves the windows.
 > It is a subset, not a drop-in replacement. See [Compatibility](docs/COMPATIBILITY.md).
 >
 > Workspaces are **virtual** (xmonad tags such as `1`…`9` / `0`) by default.
-> They are not macOS Mission Control Desktops / Spaces. This port cannot move
-> another app's window between native Spaces, so it pages windows itself.
+> They are not macOS Mission Control Desktops / Spaces. By default it cannot
+> move another app's window between native Spaces, so it pages windows itself.
 > An opt-in `nativeSpaces = True` mode maps native Spaces to workspaces
-> one-to-one (see [Native Spaces](#native-spaces-opt-in)); it stays read-only.
+> one-to-one (see [Native Spaces](#native-spaces-opt-in)). Space *reading*
+> is read-only; cross-Space moves go through a WindowManagement bridge and
+> fall back after a deadline when the bridge is unavailable.
 
 ## Screenshots
 
@@ -159,10 +161,12 @@ Each display's native Mission Control Spaces are bound one-to-one to your
 workspace tags. Switching a native Space shows the bound workspace instead of
 unminimizing anything, so windows on other Spaces are left where macOS put
 them. `M-1`…`M-9` asks the helper to forward the corresponding Mission Control
-shortcut; `M-S-n` cannot move a window between native Spaces (read-only mode)
-and is corrected with a log entry. The mode needs a helper with read-only
-SkyLight support; if that is unavailable it logs and keeps the virtual
-workspaces above. See [Spaces design](docs/SPACES.md).
+shortcut; `M-S-n` moves the focused window to that Space through the
+WindowManagement bridge, and a move that never lands returns the window to
+its source workspace after a deadline, with a log entry. The mode needs a
+helper with SkyLight support for reading Spaces; if that is unavailable it
+logs and keeps the virtual workspaces above. See [Spaces design](docs/SPACES.md),
+which is authoritative for the Spaces modes.
 
 ### Public tiling-only mode
 
@@ -198,10 +202,12 @@ inject into Dock.app, call yabai, or ship the backend. `createSpace` and
 | `make check` | Tests |
 | `xmonad start [--dry-run]` | Launch the installed app |
 | `xmonad --recompile` / `--restart` | Compile the config / run it |
+| `xmonad recompile` / `reload` | Compile and restart / reload the compiled engine |
 | `xmonad status` / `log` / `doctor` | What it is doing |
 | `xmonad pause` / `resume` / `recover` | Suspend / resume / unhide |
 | `xmonad relaunch` / `--version` | Restart the app / print the version |
 | `xmonad autostart on` | Start at login |
+| `xmonad config` / `dump` / `self-test` | Open `xmonad.hs` / diagnostic snapshot / AX self-test |
 
 Hover over the XMonadMac menu bar icon to see status such as `1 [9] · Tall`.
 `xmonad status` publishes the same status in JSON for external bars.
