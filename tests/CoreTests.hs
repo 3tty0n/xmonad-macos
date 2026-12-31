@@ -661,6 +661,15 @@ main = do
       _ -> False)
   check "EZConfig modifiers" (parseKey 68 "M-S-<Return>"==Right (69,xK_Return))
   check "EZConfig rejects multistroke" (case parseKey 68 "M-x M-y" of Left _ -> True; _ -> False)
+  -- A modifier already held by modMask names the same key as the binding
+  -- without it, so "M-C-<Space>" with modMask 68 (Control+Cmd) is "M-<Space>"
+  -- and must not silently shadow the default NextLayout binding.
+  check "EZConfig rejects a modifier already in modMask"
+    (case parseKey 68 "M-C-<Space>" of Left _ -> True; _ -> False)
+  check "EZConfig keeps a modifier outside modMask distinct"
+    (parseKey 8 "M-C-<Space>"==Right (12,32))
+  check "EZConfig rejects a repeated modifier"
+    (case parseKey 8 "M-M-x" of Left _ -> True; _ -> False)
   check "EZConfig sequence" (parseKeySequence 68 "M-x  C-a <F1>"==Right [(68,120),(4,97),(0,0xffbe)])
   let mark n=modify (\st2 -> st2 {nextActionId=n})
       seqMap=mkKeymap cfg [("M-x a",mark 1),("M-x M-s b",mark 2),("M-j",mark 3)]
