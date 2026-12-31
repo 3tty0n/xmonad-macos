@@ -2,6 +2,31 @@
 
 Written when a version tag is cut; between tags, see the git log.
 
+## 1.4.0 - 2027-01-01
+
+- `M-S-` and `M-C-` key descriptions parse when `modMask` already
+  includes Shift or Control, so a composite `modMask` works with
+  `navigation2DP` and `additionalKeysP`. When Shift is in `modMask`,
+  the plain and shifted default bindings are the same chord; the plain
+  action is kept.
+- Full-screen floating windows are retiled when their workspace gains
+  a window, instead of keeping the frame from before.
+- A window the user drags to another Space is followed there, Space
+  bindings follow the new numbers after a Mission Control reorder,
+  window workspaces survive a sleep that locks the screen, and windows
+  on inactive Spaces are kept when a Space switch happens.
+- Focus is carried through the stack when `Full` shares one rectangle,
+  and allocation paths that cannot fit any window fall back instead of
+  aborting the plan.
+- Recovery checks process instances before trusting a checkpoint and
+  uses a versioned session file. A workspace style menu was added, and
+  Space switching was made more robust.
+- `XMonad.Prompt` and its `Shell`, `Workspace` and `Input` modules are
+  ported, and `xmonad --recompile` succeeds under GHC 9.12.3.
+- Property tests, Wire fuzzing and structured plan rejection logs were
+  added, along with an automated real-machine AX test (`make
+  device-test`) that restores the user's config afterwards.
+
 ## 1.3.0 - 2026-12-09
 
 - Opt-in native Spaces mode (`nativeSpaces = True`): the helper reads each
