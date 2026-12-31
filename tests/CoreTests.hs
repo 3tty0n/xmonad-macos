@@ -65,6 +65,7 @@ import XMonad.Util.NamedScratchpad
   (NamedScratchpad(NS), customFloating, namedScratchpadAction
   ,namedScratchpadManageHook, nonFloating, scratchpadWorkspaceTag)
 import XMonad.Hooks.StatusBar
+import XMonad.Config (defaultKeys)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.List (isInfixOf,isPrefixOf,nub,sort,(\\))
@@ -661,15 +662,27 @@ main = do
       _ -> False)
   check "EZConfig modifiers" (parseKey 68 "M-S-<Return>"==Right (69,xK_Return))
   check "EZConfig rejects multistroke" (case parseKey 68 "M-x M-y" of Left _ -> True; _ -> False)
-  -- A modifier already held by modMask names the same key as the binding
-  -- without it, so "M-C-<Space>" with modMask 68 (Control+Cmd) is "M-<Space>"
-  -- and must not silently shadow the default NextLayout binding.
-  check "EZConfig rejects a modifier already in modMask"
-    (case parseKey 68 "M-C-<Space>" of Left _ -> True; _ -> False)
+  -- Prefixes accumulate by union, so a prefix whose bit is already in
+  -- modMask is a no-op: with modMask 68 (Control+Cmd), "M-C-<Space>" is
+  -- "M-<Space>", and with a composite modMask the "M-S-" / "M-C-" patterns
+  -- still parse instead of killing the engine at startup.
+  check "EZConfig modifier already in modMask is a no-op"
+    (parseKey 68 "M-C-<Space>"==Right (68,32))
   check "EZConfig keeps a modifier outside modMask distinct"
     (parseKey 8 "M-C-<Space>"==Right (12,32))
-  check "EZConfig rejects a repeated modifier"
-    (case parseKey 8 "M-M-x" of Left _ -> True; _ -> False)
+  check "EZConfig repeated modifier is a no-op"
+    (parseKey 8 "M-M-x"==Right (8,120))
+  check "EZConfig composite modMask keeps M-S- and M-C- parseable"
+    (parseKey 13 "M-S-j"==Right (13,106) && parseKey 13 "M-C-j"==Right (13,106)
+     && parseKey 13 "M-j"==Right (13,106))
+  -- With shift in modMask the plain and shifted default variants are one
+  -- chord; the shifted entries must not overwrite the plain ones.
+  let withMod m = let c0 = def in c0 { modMask = m
+                                      , layoutHook = Layout (layoutHook c0) }
+  check "defaultKeys keeps plain variants when shift is in modMask"
+    (all ((==9) . fst) (M.keys (defaultKeys (withMod 9)))
+     && any ((==9) . fst) (M.keys (defaultKeys (withMod 8)))
+     && M.size (defaultKeys (withMod 9)) < M.size (defaultKeys (withMod 8)))
   check "EZConfig sequence" (parseKeySequence 68 "M-x  C-a <F1>"==Right [(68,120),(4,97),(0,0xffbe)])
   let mark n=modify (\st2 -> st2 {nextActionId=n})
       seqMap=mkKeymap cfg [("M-x a",mark 1),("M-x M-s b",mark 2),("M-j",mark 3)]

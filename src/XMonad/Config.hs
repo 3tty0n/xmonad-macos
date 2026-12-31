@@ -9,6 +9,8 @@ import XMonad.Operations
 import qualified XMonad.StackSet as W
 import qualified Data.Map.Strict as M
 import Data.Bits ((.|.))
+import Data.Function (on)
+import Data.List (nubBy)
 
 -- data-default's class, so `def` also builds a PP as it does upstream.
 class Default a where def :: a
@@ -47,8 +49,12 @@ defaultMouse c = M.fromList
 -- Upstream's bindings, with the same keys doing the same things: mod-Return
 -- makes the focused window the master, mod-shift-Return launches a terminal.
 defaultKeys :: XConfig Layout -> M.Map (KeyMask,KeySym) (X ())
-defaultKeys c = M.fromList (windowKeys ++ layoutKeys ++ sessionKeys
-                            ++ workspaceKeys ++ screenKeys)
+-- When shift is already in modMask, the plain and shifted variants are
+-- the same chord, so keep the plain action rather than letting the
+-- shifted one overwrite it.
+defaultKeys c = M.fromList (nubBy ((==) `on` fst)
+                            (windowKeys ++ layoutKeys ++ sessionKeys
+                             ++ workspaceKeys ++ screenKeys))
   where
     m = modMask c
     shift = m .|. shiftMask

@@ -10,7 +10,7 @@ import XMonad.Core
 import XMonad.Actions.Submap (submap)
 import qualified Data.Map.Strict as M
 import Data.Char (ord, toLower)
-import Data.Bits ((.|.), (.&.))
+import Data.Bits ((.|.))
 import Data.Function (on)
 import Data.List (stripPrefix, groupBy, nub, isPrefixOf)
 import System.IO (hPutStrLn, stderr)
@@ -90,19 +90,16 @@ namedKeys =
 -- Modifiers come off the front one at a time; what remains must be a single
 -- printable character, a named key, or a function key.
 parseKey :: KeyMask -> String -> Either String (KeyMask,KeySym)
-parseKey m orig = go 0 orig
+parseKey m = go 0
   where
-    -- A prefix whose bit is already in the accumulated mask names the same
-    -- key as the binding without it: "M-C-<Space>" with a modMask that
-    -- already holds Control is "M-<Space>", and an additionalKeysP entry
-    -- written that way would silently shadow the default binding. Refuse
-    -- it instead of letting the shadow hide a layout or workspace key.
-    go mask s = case [(prefix,bit,rest) | (prefix,bit) <- modifierPrefixes m
+    -- Prefixes accumulate by union, so a prefix whose bit is already in
+    -- the accumulated mask is a no-op: with a modMask that already holds
+    -- Control, "M-C-<Space>" is "M-<Space>". That is what the notation
+    -- means, and refusing it would make a composite modMask unusable
+    -- wherever a config writes "M-S-" or "M-C-" (navigation2DP included).
+    go mask s = case [(mask .|. bit,rest) | (prefix,bit) <- modifierPrefixes m
                      , Just rest <- [stripPrefix prefix s]] of
-      (prefix,bit,_):_ | mask .&. bit /= 0 ->
-          Left ("redundant modifier " ++ show prefix
-                ++ " in key binding: " ++ show orig)
-      (_,bit,rest):_ -> go (mask .|. bit) rest
+      (mask',rest):_ -> go mask' rest
       [] -> (,) mask <$> keySym s
 
     keySym s

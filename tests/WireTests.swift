@@ -788,6 +788,12 @@ import Foundation
     check(modifierBits([.maskShift, .maskAlphaShift]) == 1, "Caps Lock does not enter the mask")
     check(modifierBits([.maskCommand, .maskSecondaryFn]) == 64, "Fn does not enter the mask")
     check(modifierBits([.maskAlternate, .maskAlphaShift]) == 8, "Option binding survives Caps Lock")
+    check(
+      modifierBits([.maskShift, .maskControl, .maskAlternate]) == 13,
+      "composite modMask (Shift+Control+Option) maps to the combined mask")
+    check(
+      modifierBits([.maskShift, .maskControl, .maskAlternate, .maskCommand]) == 77,
+      "all four modifiers map to the combined mask")
     let config = Data(
       ("{\"type\":\"configure\",\"protocol\":1,\"keys\":[{\"mask\":68,\"sym\":106}]"
         + ",\"mouseMask\":68,\"mouse\":[{\"mask\":68,\"button\":1,\"action\":\"move\"}"
