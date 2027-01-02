@@ -230,9 +230,14 @@ struct PendingFloat {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
   private let axQueue = DispatchQueue(label: "org.xmonad.XMonadMac.ax", qos: .userInitiated)
+  private let axYieldLock = NSLock()
+  private var axPriorityCount = 0
   private let writeSlots = DispatchSemaphore(value: 32)
   private let writer = DispatchQueue(label: "org.xmonad.XMonadMac.engine-input")
   private let statusQueue = DispatchQueue(label: "org.xmonad.XMonadMac.status")
+  private let statusLock = NSLock()
+  private var statusPending: [String: Any]?
+  private var statusWriterActive = false
   private let keyboard = KeyboardTap()
   private let pointer = PointerTap()
   private let border = BorderOverlay()
@@ -281,7 +286,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var borderWidths: [UInt64: Int] = [:]
   private var borderDefaultWidth = 0
   private var lastResponse = Date()
-  private var statusWriteWork: DispatchWorkItem?
   private var checkpoint: JSONValue?
   private var sendCheckpoint = false
   // Nothing is scanned before this instant. Waking a display leaves macOS
@@ -307,6 +311,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var parkOnly = false
   private let spacesControlQueue = DispatchQueue(
     label: "org.xmonad.XMonadMac.spaces-control", qos: .userInitiated)
+  private let spaceProbeQueue = DispatchQueue(
+    label: "org.xmonad.XMonadMac.space-probe", qos: .userInitiated)
   private var fullSpaces = false
   private var spacesControlReady = false
   private var spacesControlWaitLogged = false
@@ -631,16 +637,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       },
       "updated": Date().timeIntervalSince1970,
     ]
-    statusWriteWork?.cancel()
-    let work = DispatchWorkItem {
-      if let data = try? JSONSerialization.data(
-        withJSONObject: state, options: [.prettyPrinted, .sortedKeys])
-      {
-        try? data.write(to: Paths.status, options: .atomic)
+    statusLock.lock()
+    statusPending = state
+    if statusWriterActive {
+      statusLock.unlock()
+      return
+    }
+    statusWriterActive = true
+    statusLock.unlock()
+    statusQueue.async { [weak self] in
+      guard let self = self else { return }
+      while true {
+        self.statusLock.lock()
+        guard let pending = self.statusPending else {
+          self.statusWriterActive = false
+          self.statusLock.unlock()
+          return
+        }
+        self.statusPending = nil
+        self.statusLock.unlock()
+        if let data = try? JSONSerialization.data(
+          withJSONObject: pending, options: [.prettyPrinted, .sortedKeys])
+        {
+          try? data.write(to: Paths.status, options: .atomic)
+        }
       }
     }
-    statusWriteWork = work
-    statusQueue.async(execute: work)
   }
   private func updateKeyState() {
     let waitingForBackend = fullSpaces && !spacesControlReady
@@ -875,6 +897,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
     }
   }
+  private func axPriorityPending() -> Bool {
+    axYieldLock.lock()
+    defer { axYieldLock.unlock() }
+    return axPriorityCount > 0
+  }
+  private func submitAxPriority(_ work: @escaping (AppDelegate) -> Void) {
+    axYieldLock.lock()
+    axPriorityCount += 1
+    axYieldLock.unlock()
+    axQueue.async { [weak self] in
+      guard let self = self else { return }
+      defer {
+        self.axYieldLock.lock()
+        self.axPriorityCount -= 1
+        let idle = self.axPriorityCount == 0
+        self.axYieldLock.unlock()
+        if idle {
+          DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.scanInFlight, !self.axPriorityPending(),
+              self.axBusySince != nil
+            else { return }
+            self.axBusySince = nil
+          }
+        }
+      }
+      work(self)
+    }
+  }
   private func receive(_ message: EngineMessage) {
     guard running else { return }
     lastResponse = Date()
@@ -901,7 +951,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       if tilingOnly {
         // A reload from virtual-workspace mode may have left owned hides;
         // tiling-only keeps every window its Space shows.
-        axQueue.async { [weak self] in self?.store.restoreAll() }
+        submitAxPriority { $0.store.restoreAll() }
       }
       if parkOnly {
         logMessage(
@@ -1020,35 +1070,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       checkpoint = plan.checkpoint
       workspaces = plan.workspaces ?? []
       rememberBorders(plan)
-      let row = workspaces.isEmpty ? plan.workspace : workspaceRow(workspaces)
-      setStatus(plan.status ?? "\(row) · \(plan.layout)")
+      let planTilingOnly = tilingOnly
+      let planParkOnly = parkOnly
       if let target = plan.activateSpace { requestSpaceSwitch(target) }
       if let moves = plan.moveWindows, !moves.isEmpty { requestWindowMoves(moves) }
       axBusySince = axBusySince ?? Date()
-      axQueue.async { [weak self] in
-        guard let self = self else { return }
+      submitAxPriority { app in
         do {
-          let applied = try self.store.apply(
-            plan, tilingOnly: self.tilingOnly, parkOnly: self.parkOnly)
-          let ack = applied ? self.store.takeAck() : nil
-          let prints = self.store.fingerprints()
+          let applied = try app.store.apply(
+            plan, tilingOnly: planTilingOnly, parkOnly: planParkOnly)
+          let ack = applied ? app.store.takeAck() : nil
+          let prints = app.store.fingerprints()
           DispatchQueue.main.async {
-            if self.axBusySince != nil, !self.scanInFlight { self.axBusySince = nil }
-            guard applied, self.running, self.configured else { return }
-            self.tracePlan(plan)
+            if app.axBusySince != nil, !app.scanInFlight, !app.axPriorityPending() {
+              app.axBusySince = nil
+            }
+            guard applied, app.running, app.configured else { return }
+            app.tracePlan(plan)
             if let ack = ack {
               var obj: [String: Any] = [
                 "type": "ack", "action": ack.action, "expired": ack.expired,
               ]
               if let focused = ack.focused { obj["focused"] = focused }
-              self.sendObject(obj)
+              app.sendObject(obj)
             }
-            self.persistSession(plan.checkpoint, prints: prints)
+            app.persistSession(plan.checkpoint, prints: prints)
           }
         } catch {
-          DispatchQueue.main.async { self.pause(reason: "Unsafe plan rejected: \(error)") }
+          DispatchQueue.main.async { app.pause(reason: "Unsafe plan rejected: \(error)") }
         }
       }
+      let row = workspaces.isEmpty ? plan.workspace : workspaceRow(workspaces)
+      setStatus(plan.status ?? "\(row) · \(plan.layout)")
     case .command("grab", _, _):
       keyboard.grabNext(for: 5)
     case .command(let name, let wid, let space):
@@ -1057,7 +1110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return
       }
       switch name {
-      case "close": if let wid = wid { axQueue.async { [weak self] in self?.store.close(wid) } }
+      case "close": if let wid = wid { submitAxPriority { $0.store.close(wid) } }
       case "createSpace": requestCreateSpace()
       case "destroySpace":
         if let space = space { requestDestroySpace(space) }
@@ -1103,20 +1156,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     pointerPendingPoint = nil
     pointerUpdateInFlight = true
-    axQueue.async { [weak self] in
-      let moved = self?.store.updatePointerDrag(to: point)
+    submitAxPriority { app in
+      let moved = app.store.updatePointerDrag(to: point)
       DispatchQueue.main.async {
-        guard let self = self else { return }
-        self.pointerUpdateInFlight = false
-        guard self.running else {
-          self.resetPointerCoalescer()
+        app.pointerUpdateInFlight = false
+        guard app.running else {
+          app.resetPointerCoalescer()
           return
         }
-        if let moved = moved { self.repaintDragged(moved.0, moved.1) }
-        if let end = self.pointerPendingEnd {
-          self.finishPointerDrag(end)
+        if let moved = moved { app.repaintDragged(moved.0, moved.1) }
+        if let end = app.pointerPendingEnd {
+          app.finishPointerDrag(end)
         } else {
-          self.drainPointerUpdate()
+          app.drainPointerUpdate()
         }
       }
     }
@@ -1129,18 +1181,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     pointerPendingPoint = nil
     pointerPendingEnd = nil
     pointerUpdateInFlight = true
-    axQueue.async { [weak self] in
-      guard let self = self else { return }
-      let moved = self.store.endPointerDrag(at: point)
+    submitAxPriority { app in
+      let moved = app.store.endPointerDrag(at: point)
       DispatchQueue.main.async {
-        self.pointerUpdateInFlight = false
-        guard self.running else {
-          self.resetPointerCoalescer()
+        app.pointerUpdateInFlight = false
+        guard app.running else {
+          app.resetPointerCoalescer()
           return
         }
-        if let moved = moved { self.repaintDragged(moved.0, moved.1) }
-        self.scheduleScan()
-        self.drainPointerUpdate()
+        if let moved = moved { app.repaintDragged(moved.0, moved.1) }
+        app.scheduleScan()
+        app.drainPointerUpdate()
       }
     }
   }
@@ -1249,21 +1300,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private func handleHover(_ point: CGPoint) {
     guard running, configured, !dryRun, !fullScreen else { return }
     let focusAtMove = lastSnapshot?.focused
-    axQueue.async { [weak self] in
-      guard let self = self else { return }
-      let wid = self.store.window(at: point)
+    submitAxPriority { app in
+      let wid = app.store.window(at: point)
       DispatchQueue.main.async {
-        guard self.running else { return }
+        guard app.running else { return }
         // Opening a floating window can change focus while this hit-test is
         // queued. An older hover over the background must not raise it again.
-        guard self.lastSnapshot?.focused == focusAtMove else { return }
+        guard app.lastSnapshot?.focused == focusAtMove else { return }
         guard let wid = wid else {
-          self.hoverWid = nil
+          app.hoverWid = nil
           return
         }
-        guard wid != self.hoverWid else { return }
-        self.hoverWid = wid
-        self.sendPointerFocus(wid)
+        guard wid != app.hoverWid else { return }
+        app.hoverWid = wid
+        app.sendPointerFocus(wid)
       }
     }
   }
@@ -1271,14 +1321,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   // screen under the pointer, which an empty workspace has no other way to do.
   private func handleClick(_ point: CGPoint) {
     guard running, configured, !dryRun, !fullScreen else { return }
-    axQueue.async { [weak self] in
-      guard let self = self, self.store.window(at: point) == nil else { return }
+    submitAxPriority { app in
+      guard app.store.window(at: point) == nil else { return }
       var id: CGDirectDisplayID = 0
       var count: UInt32 = 0
       guard CGGetDisplaysWithPoint(point, 1, &id, &count) == .success, count == 1 else { return }
       DispatchQueue.main.async {
-        guard self.running else { return }
-        self.sendObject(["type": "screenFocus", "display": Int(id)])
+        guard app.running else { return }
+        app.sendObject(["type": "screenFocus", "display": Int(id)])
       }
     }
   }
@@ -1287,24 +1337,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     switch phase {
     case .begin:
       if mode == .raise {
-        axQueue.async { [weak self] in
-          let wid = self?.store.window(at: point)
+        submitAxPriority { app in
+          let wid = app.store.window(at: point)
           DispatchQueue.main.async {
-            guard let self = self, self.running, let wid = wid else { return }
-            self.sendPointerFocus(wid)
+            guard app.running, let wid = wid else { return }
+            app.sendPointerFocus(wid)
           }
         }
         return
       }
       resetPointerCoalescer()
-      axQueue.async { [weak self] in
-        guard let self = self else { return }
-        let wid = self.store.beginPointerDrag(at: point, mode: mode)
+      submitAxPriority { app in
+        let wid = app.store.beginPointerDrag(at: point, mode: mode)
         DispatchQueue.main.async {
-          guard self.running else { return }
+          guard app.running else { return }
           guard let wid = wid else {
-            self.pointer.cancelGesture()
-            self.resetPointerCoalescer()
+            app.pointer.cancelGesture()
+            app.resetPointerCoalescer()
             return
           }
           // xmonad floats a window when the drag actually moves it, not on
@@ -1312,8 +1361,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           // floating it at once would leave a full-screen float behind on a
           // window that filled the screen, and that float survives restarts
           // in the checkpoint, so the tiling looks stuck after a restart.
-          self.pendingFloat = PendingFloat(wid: wid, start: point)
-          self.scheduleScan()
+          app.pendingFloat = PendingFloat(wid: wid, start: point)
+          app.scheduleScan()
         }
       }
     case .drag:
@@ -1380,17 +1429,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let seq = sequence
     let ep = currentEpoch
     let token = runToken
+    let scanNativeSpaces = nativeSpacesEnabled || fullSpaces
+    let scanTilingOnly = tilingOnly
+    let scanParkOnly = parkOnly
     axQueue.async { [weak self] in
       guard let self = self else { return }
       let result = self.store.scan(
         apps: apps, displays: displays, generation: seq, epoch: ep,
-        nativeSpaces: self.nativeSpacesEnabled || self.fullSpaces,
-        tilingOnly: self.tilingOnly,
-        parkOnly: self.parkOnly)
+        nativeSpaces: scanNativeSpaces,
+        tilingOnly: scanTilingOnly,
+        parkOnly: scanParkOnly,
+        shouldYield: { [weak self] in self?.axPriorityPending() ?? false })
+      guard let result = result else {
+        DispatchQueue.main.async {
+          self.scanInFlight = false
+          if self.axBusySince != nil, !self.axPriorityPending() { self.axBusySince = nil }
+          guard self.running, self.configured, self.runToken == token,
+            self.currentEpoch == ep
+          else {
+            if self.running { self.scheduleScan() }
+            return
+          }
+          self.scheduleScan(debounce: 0.03)
+        }
+        return
+      }
       let prints = self.store.fingerprints()
       DispatchQueue.main.async {
         self.scanInFlight = false
-        if self.axBusySince != nil { self.axBusySince = nil }
+        if self.axBusySince != nil, !self.axPriorityPending() { self.axBusySince = nil }
         guard self.running, self.configured, self.runToken == token, self.currentEpoch == ep else {
           if self.running { self.scheduleScan() }
           return
@@ -1487,25 +1554,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // carryWorlds preserves workspace membership across epochs, whereas
     // restoreAll() would unminimize hidden workspaces onto the old Space and
     // drop their ownership before the user returns.
-    axQueue.async { [weak self] in
-      self?.store.invalidate(epoch: ep)
+    submitAxPriority { app in
+      app.store.invalidate(epoch: ep)
       DispatchQueue.main.async {
-        guard let self = self, self.running, self.currentEpoch == ep else { return }
-        let settle = DispatchWorkItem { [weak self] in
-          guard let self = self, self.running, self.currentEpoch == ep else { return }
-          self.spaceSettleWork = nil
-          self.scheduleScan(debounce: 0.03)
+        guard app.running, app.currentEpoch == ep else { return }
+        let settle = DispatchWorkItem { [weak app = app] in
+          guard let app = app, app.running, app.currentEpoch == ep else { return }
+          app.spaceSettleWork = nil
+          app.scheduleScan(debounce: 0.03)
         }
-        self.spaceSettleWork = settle
+        app.spaceSettleWork = settle
         // With exact Space IDs, wait only until the WindowServer reports the
         // destination Space; membership, not the on-screen window list,
         // decides what may be touched. Virtual workspaces still wait for
         // CGWindowList to settle after the animation, as before.
-        if self.nativeSpacesActive {
-          self.waitForNativeSpaceChange(
-            epoch: ep, previous: self.lastSpaces, attempt: 0)
+        if app.nativeSpacesActive {
+          app.waitForNativeSpaceChange(
+            epoch: ep, previous: app.lastSpaces, attempt: 0)
         } else {
-          self.flushOnNextWorld = true
+          app.flushOnNextWorld = true
           DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: settle)
         }
       }
@@ -1517,18 +1584,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     epoch: Int, previous: [NativeSpaceDisplay], attempt: Int
   ) {
     guard running, currentEpoch == epoch else { return }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-      guard let self = self, self.running, self.currentEpoch == epoch else { return }
+    spaceProbeQueue.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+      guard let self = self else { return }
       let now = NativeSpaceReader.shared.displaySpaces() ?? []
       let changed = now.isEmpty
         || activeNativeSpaceIDs(now) != activeNativeSpaceIDs(previous)
-      if changed || attempt >= 14 {
-        self.spaceSettleWork = nil
-        self.flushOnNextWorld = true
-        self.scheduleScan(debounce: 0.03)
-      } else {
-        self.waitForNativeSpaceChange(
-          epoch: epoch, previous: previous, attempt: attempt + 1)
+      DispatchQueue.main.async {
+        guard self.running, self.currentEpoch == epoch else { return }
+        if changed || attempt >= 14 {
+          self.spaceSettleWork = nil
+          self.flushOnNextWorld = true
+          self.scheduleScan(debounce: 0.03)
+        } else {
+          self.waitForNativeSpaceChange(
+            epoch: epoch, previous: previous, attempt: attempt + 1)
+        }
       }
     }
   }
@@ -1584,52 +1654,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let maxPosts = 4
     guard running, !dryRun, let pending = pendingSwitch, pending.token == token else { return }
     let target = pending.target
-    let reader = NativeSpaceReader.shared
     let now = Date()
-    if reader.currentSpace(display: target.display) == target.space {
-      finishSwitch(token: token, reached: true)
-      return
-    }
-    if now.timeIntervalSince(pending.requestedAt) > budget || pending.posts >= maxPosts,
-      pending.postedAt.map({ now.timeIntervalSince($0) > repostAfter }) ?? true
-    {
-      finishSwitch(token: token, reached: false)
-      return
-    }
     let due = pending.postedAt.map { now.timeIntervalSince($0) >= repostAfter } ?? true
-    if due, !reader.isAnimating(display: target.display) {
-      let displays = lastSpaces.isEmpty
-        ? orderNativeSpaces(reader.displaySpaces() ?? [], displays: displayInfo())
-        : lastSpaces
-      guard displays.contains(where: { $0.display == target.display }) else {
-        logMessage("Native Space switch: display \(target.display) is no longer known")
-        pendingSwitch = nil
-        return
+    spaceProbeQueue.async { [weak self] in
+      let reader = NativeSpaceReader.shared
+      let spaces = reader.displaySpaces()
+      let current = spaces?.first(where: { $0.display == target.display })?.current
+      let animating = due ? reader.isAnimating(display: target.display) : false
+      DispatchQueue.main.async {
+        guard let self = self, self.running, !self.dryRun,
+          let pending = self.pendingSwitch, pending.token == token
+        else { return }
+        if pending.target != target {
+          self.driveSwitch(token: token)
+          return
+        }
+        let now = Date()
+        if current == target.space {
+          self.finishSwitch(token: token, reached: true)
+          return
+        }
+        if now.timeIntervalSince(pending.requestedAt) > budget || pending.posts >= maxPosts,
+          pending.postedAt.map({ now.timeIntervalSince($0) > repostAfter }) ?? true
+        {
+          self.finishSwitch(token: token, reached: false)
+          return
+        }
+        let dueNow = pending.postedAt.map { now.timeIntervalSince($0) >= repostAfter } ?? true
+        if dueNow, !animating {
+          let displays = self.lastSpaces.isEmpty
+            ? orderNativeSpaces(spaces ?? [], displays: displayInfo())
+            : self.lastSpaces
+          guard displays.contains(where: { $0.display == target.display }) else {
+            logMessage("Native Space switch: display \(target.display) is no longer known")
+            self.pendingSwitch = nil
+            return
+          }
+          guard let index = nativeSpaceSwitchIndex(target: target.space, displays: displays) else {
+            logMessage("Native Space switch: no Mission Control shortcut for Space \(target.space)")
+            self.pendingSwitch = nil
+            return
+          }
+          let held = self.postControlNumber(index)
+          var posted = pending
+          posted.postedAt = now
+          posted.posts += 1
+          self.pendingSwitch = posted
+          if self.logDiagnostics || posted.posts == 1 {
+            logMessage(
+              "Native Space switch: display \(target.display) Space \(target.space) via Control-\(index)"
+                + (posted.posts > 1
+                  ? " (post \(posted.posts), +"
+                    + String(Int(now.timeIntervalSince(pending.requestedAt) * 1000)) + "ms)"
+                  : "")
+                + (self.logDiagnostics
+                  ? " held=" + String(held.rawValue & strayModifierMask, radix: 16)
+                  : ""))
+          }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+          self?.driveSwitch(token: token)
+        }
       }
-      guard let index = nativeSpaceSwitchIndex(target: target.space, displays: displays) else {
-        logMessage("Native Space switch: no Mission Control shortcut for Space \(target.space)")
-        pendingSwitch = nil
-        return
-      }
-      let held = postControlNumber(index)
-      var posted = pending
-      posted.postedAt = now
-      posted.posts += 1
-      pendingSwitch = posted
-      if logDiagnostics || posted.posts == 1 {
-        logMessage(
-          "Native Space switch: display \(target.display) Space \(target.space) via Control-\(index)"
-            + (posted.posts > 1
-              ? " (post \(posted.posts), +"
-                + String(Int(now.timeIntervalSince(pending.requestedAt) * 1000)) + "ms)"
-              : "")
-            + (logDiagnostics
-              ? " held=" + String(held.rawValue & strayModifierMask, radix: 16)
-              : ""))
-      }
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-      self?.driveSwitch(token: token)
     }
   }
   private func finishSwitch(token: UUID, reached: Bool) {
@@ -1827,13 +1913,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let token = UUID()
     restoreToken = token
     restoreFinished = store == nil
-    if let store = store {
-      axQueue.async { [weak self] in
-        store.cancelPointerDrag()
-        store.restoreAll()
+    if store != nil {
+      submitAxPriority { app in
+        app.store.cancelPointerDrag()
+        app.store.restoreAll()
         DispatchQueue.main.async {
-          guard let self = self, self.restoreToken == token else { return }
-          self.restoreFinished = true
+          guard app.restoreToken == token else { return }
+          app.restoreFinished = true
         }
       }
       // A single AX call can wedge past its messaging timeout (a hung app,
@@ -2084,8 +2170,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // so both the reply and its timeout were stranded and Quit hung for
     // good. AX is externally controlled, so bound the wait here instead.
     let restored = DispatchSemaphore(value: 0)
-    axQueue.async { [weak self] in
-      self?.store.restoreAll()
+    submitAxPriority { app in
+      app.store.restoreAll()
       restored.signal()
     }
     _ = restored.wait(timeout: .now() + 4)
@@ -2125,8 +2211,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     return remapCheckpoint(file.checkpoint, map: map, epoch: epoch)
   }
   func applicationWillTerminate(_ notification: Notification) {
-    statusWriteWork?.cancel()
-    statusWriteWork = nil
+    statusLock.lock()
+    statusPending = nil
+    statusLock.unlock()
     statusQueue.sync {}
     if lockFD >= 0 {
       try? FileManager.default.removeItem(at: Paths.status)

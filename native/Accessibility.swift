@@ -693,13 +693,12 @@ final class AXStore {
   }
   func scan(apps: [AppDescriptor], displays: [DisplayInfo], generation: Int, epoch: Int,
             nativeSpaces: Bool = false, tilingOnly: Bool = false,
-            parkOnly: Bool = false) -> ScanResult
+            parkOnly: Bool = false, shouldYield: () -> Bool = { false }) -> ScanResult?
   {
+    if shouldYield() { return nil }
     let scanStarted = Date()
     var metrics = ScanMetrics()
     let previousEpoch = activeEpoch
-    latestGeneration = generation
-    activeEpoch = epoch
     // Native-Space identity is loaded lazily: the private read-only symbols
     // are only touched when the engine's handshake asked for this mode.
     if nativeSpaces && !nativeSpaceReader.available && !nativeUnavailableLogged {
@@ -807,9 +806,9 @@ final class AXStore {
     var coolingPIDs: Set<pid_t> = []
     var deferredPIDs: Set<pid_t> = []
     var unresponsivePIDs: Set<pid_t> = []
-    // Query system focus once per scan so tab container selection, same-frame
-    // Space disambiguation, and snapshot focus all share one AX round trip.
+    if shouldYield() { return nil }
     let focusedWindow = focusedAXWindow()
+    if shouldYield() { return nil }
     let budgetEnd = Date().addingTimeInterval(0.45)
     let ownedPIDs = Set(records.values.compactMap { $0.token == nil ? nil : $0.descriptor.pid })
     let orderNow = Date()
@@ -826,6 +825,7 @@ final class AXStore {
       return a.pid < b.pid
     }
     for app in ordered {
+      if shouldYield() { return nil }
       if app.hidden { hiddenPIDs.insert(app.pid) }
       let owned = ownedPIDs.contains(app.pid)
       let breaker = scanBackoff[app.pid] ?? AppScanBackoff()
@@ -1078,6 +1078,7 @@ final class AXStore {
     // replacement may not appear in the very first scan after wake.
     // Public window numbers let a window AX omits because it is on an
     // inactive native Space be distinguished from one that closed.
+    if shouldYield() { return nil }
     let cgSnapshot = nativeCapable ? cgOnScreenWindows() : nil
     let cgExact = cgSnapshot?.exact
     let cgQuery = cgSnapshot?.frames ?? cgVisibleFrames()
@@ -1099,6 +1100,7 @@ final class AXStore {
       for (wid, windowID) in mapped { records[wid]?.cgWindowID = windowID }
     }
     for (id, r) in Array(records) where !seen.contains(id) {
+      if shouldYield() { return nil }
       guard succeeded.contains(r.descriptor.pid) else { continue }
       if let cg = r.cgWindowID, allCGIDs?.contains(cg) == true {
         // Still known to the WindowServer on some Space; AX just does not
@@ -1116,6 +1118,7 @@ final class AXStore {
         records.removeValue(forKey: id)
       }
     }
+    if shouldYield() { return nil }
     if nativeCapable, let spaceData = spaceData, !spaceData.isEmpty {
       let targets = Array(records.values.filter { $0.cgWindowID != nil && !$0.tabSibling })
       let ids = targets.compactMap(\.cgWindowID)
@@ -1146,6 +1149,7 @@ final class AXStore {
     let now = ProcessInfo.processInfo.systemUptime
     let all = Array(records.values)
     for r in all where minimizedReads[r.wid] == nil {
+      if shouldYield() { return nil }
       // Asking an app that just timed out for each window's minimized state
       // re-opens the same stall. Use the last observation; an unresponsive
       // app's windows are retained but never actionable.
@@ -1325,6 +1329,7 @@ final class AXStore {
       )
       lastAmbiguityWarning = Date()
     }
+    if shouldYield() { return nil }
     // Losing a known window is how a send-to-workspace turns into a window
     // stuck in the Dock: the engine treats it as closed. Leave a trace.
     let next = Set(result.map(\.wid))
@@ -1404,6 +1409,8 @@ final class AXStore {
     }
     metrics.appsDeferred = deferredPIDs.count
     metrics.appsCoolingDown = coolingPIDs.count
+    activeEpoch = epoch
+    latestGeneration = generation
     metrics.durationMs = Int(Date().timeIntervalSince(scanStarted) * 1000)
     if (metrics.durationMs > 450 || metrics.appsTimedOut > 0
       || !coolingPIDs.isEmpty), Date().timeIntervalSince(lastScanMetricsLog) > 10
