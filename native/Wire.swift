@@ -578,17 +578,18 @@ struct StackEntry: Equatable {
 func observedStack(_ cg: [(Int32, Rect)], windows: [WindowInfo]) -> [StackEntry] {
   var owner = [UInt64?](repeating: nil, count: cg.count)
   var claimed = Set<UInt64>()
+  let byPid = Dictionary(grouping: windows, by: { $0.pid })
   for (i, entry) in cg.enumerated() {
-    if let w = windows.first(where: {
-      $0.pid == entry.0 && !claimed.contains($0.wid) && $0.frame.near(entry.1, tolerance: 8)
+    if let w = (byPid[entry.0] ?? []).first(where: {
+      !claimed.contains($0.wid) && $0.frame.near(entry.1, tolerance: 8)
     }) {
       owner[i] = w.wid
       claimed.insert(w.wid)
     }
   }
   for (i, entry) in cg.enumerated() where owner[i] == nil {
-    let loose = windows.filter {
-      $0.pid == entry.0 && !claimed.contains($0.wid) && cgMatchesAXFrame($0.frame, entry.1)
+    let loose = (byPid[entry.0] ?? []).filter {
+      !claimed.contains($0.wid) && cgMatchesAXFrame($0.frame, entry.1)
     }
     if loose.count == 1 {
       owner[i] = loose[0].wid
@@ -616,10 +617,10 @@ func matchMissingWindowIDs(_ windows: [WindowIdentityCandidate],
                            cg: [CGWindowCandidate]) -> [UInt64: UInt32] {
   var claimed = Set(windows.compactMap(\.cgWindowID))
   var matched: [UInt64: UInt32] = [:]
+  let byPid = Dictionary(grouping: cg, by: { $0.pid })
   for window in windows where window.cgWindowID == nil {
-    let candidates = cg.filter {
-      $0.pid == window.pid && !claimed.contains($0.cgWindowID)
-        && cgMatchesAXFrame(window.frame, $0.frame)
+    let candidates = (byPid[window.pid] ?? []).filter {
+      !claimed.contains($0.cgWindowID) && cgMatchesAXFrame(window.frame, $0.frame)
     }
     let exact = candidates.filter { window.frame.near($0.frame, tolerance: 8) }
     let chosen: CGWindowCandidate?
@@ -646,9 +647,10 @@ func observedStackWithIDs(_ cg: [(UInt32, Int32, Rect)],
                           windows: [WindowInfo]) -> [StackEntry] {
   var owner = [UInt64?](repeating: nil, count: cg.count)
   var claimed = Set<UInt64>()
+  let byPid = Dictionary(grouping: windows, by: { $0.pid })
   for (i, entry) in cg.enumerated() {
-    if let w = windows.first(where: {
-      $0.cgWindowID == entry.0 && $0.pid == entry.1 && !claimed.contains($0.wid)
+    if let w = (byPid[entry.1] ?? []).first(where: {
+      $0.cgWindowID == entry.0 && !claimed.contains($0.wid)
     }) {
       owner[i] = w.wid
       claimed.insert(w.wid)

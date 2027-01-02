@@ -348,7 +348,7 @@ doSideNavigationWithBias bias dir (cur,rect) winrects =
 
 -- | Swap two windows' places, across every visible workspace.
 swap :: Window -> WindowSet -> WindowSet
-swap win winset = W.focusWindow cur $ foldl' (flip W.focusWindow) rebuilt newFocused
+swap win winset = W.focusWindow cur $ L.foldl' (flip W.focusWindow) rebuilt newFocused
   where
     cur = fromJust (W.peek winset)
     screens = W.screens winset

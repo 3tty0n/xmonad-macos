@@ -231,6 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private let axQueue = DispatchQueue(label: "org.xmonad.XMonadMac.ax", qos: .userInitiated)
   private let writeSlots = DispatchSemaphore(value: 32)
   private let writer = DispatchQueue(label: "org.xmonad.XMonadMac.engine-input")
+  private let statusQueue = DispatchQueue(label: "org.xmonad.XMonadMac.status")
   private let keyboard = KeyboardTap()
   private let pointer = PointerTap()
   private let border = BorderOverlay()
@@ -279,6 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var borderWidths: [UInt64: Int] = [:]
   private var borderDefaultWidth = 0
   private var lastResponse = Date()
+  private var statusWriteWork: DispatchWorkItem?
   private var checkpoint: JSONValue?
   private var sendCheckpoint = false
   // Nothing is scanned before this instant. Waking a display leaves macOS
@@ -628,11 +630,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       },
       "updated": Date().timeIntervalSince1970,
     ]
-    if let data = try? JSONSerialization.data(
-      withJSONObject: state, options: [.prettyPrinted, .sortedKeys])
-    {
-      try? data.write(to: Paths.status, options: .atomic)
+    statusWriteWork?.cancel()
+    let work = DispatchWorkItem {
+      if let data = try? JSONSerialization.data(
+        withJSONObject: state, options: [.prettyPrinted, .sortedKeys])
+      {
+        try? data.write(to: Paths.status, options: .atomic)
+      }
     }
+    statusWriteWork = work
+    statusQueue.async(execute: work)
   }
   private func updateKeyState() {
     let waitingForBackend = fullSpaces && !spacesControlReady
@@ -2117,6 +2124,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     return remapCheckpoint(file.checkpoint, map: map, epoch: epoch)
   }
   func applicationWillTerminate(_ notification: Notification) {
+    statusWriteWork?.cancel()
+    statusWriteWork = nil
+    statusQueue.sync {}
     if lockFD >= 0 {
       try? FileManager.default.removeItem(at: Paths.status)
       close(lockFD)

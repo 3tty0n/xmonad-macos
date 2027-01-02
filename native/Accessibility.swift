@@ -296,23 +296,32 @@ func cgVisibleFrames() -> [(pid_t, Rect)]? {
 // Exact identity for native-Spaces mode. kCGWindowNumber is public metadata;
 // _AXUIElementGetWindow gives the same number for an AX window, so two
 // same-PID/same-frame windows on different Spaces can be told apart.
-func cgOnScreenWindows() -> [(CGWindowID, pid_t, Rect)]? {
+struct CGOnScreenWindowSnapshot {
+  var frames: [(pid_t, Rect)]
+  var exact: [(CGWindowID, pid_t, Rect)]
+}
+func cgOnScreenWindows() -> CGOnScreenWindowSnapshot? {
   guard
     let list = CGWindowListCopyWindowInfo(
       [.optionOnScreenOnly, .excludeDesktopElements],
       kCGNullWindowID) as? [[String: Any]]
   else { return nil }
-  return list.compactMap { d in
+  var frames: [(pid_t, Rect)] = []
+  var exact: [(CGWindowID, pid_t, Rect)] = []
+  for d in list {
     guard let layer = (d[kCGWindowLayer as String] as? NSNumber)?.intValue,
       cgWindowIsApplicationLayer(layer),
-      let windowID = (d[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
       let pid = (d[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
       let bounds = d[kCGWindowBounds as String] as? [String: Any],
       let r = CGRect(dictionaryRepresentation: bounds as CFDictionary),
       let frame = Rect(r)
-    else { return nil }
-    return (windowID, pid, frame)
+    else { continue }
+    frames.append((pid, frame))
+    if let windowID = (d[kCGWindowNumber as String] as? NSNumber)?.uint32Value {
+      exact.append((windowID, pid, frame))
+    }
   }
+  return CGOnScreenWindowSnapshot(frames: frames, exact: exact)
 }
 // Every application window the WindowServer knows, including windows on
 // native Spaces that are not currently visible. Used only to prove that a
@@ -1021,10 +1030,11 @@ final class AXStore {
     // replacement may not appear in the very first scan after wake.
     // Public window numbers let a window AX omits because it is on an
     // inactive native Space be distinguished from one that closed.
-    let allCGIDs = nativeCapable ? cgAllApplicationWindowIDs() : nil
-    let cgQuery = cgVisibleFrames()
+    let cgSnapshot = nativeCapable ? cgOnScreenWindows() : nil
+    let cgExact = cgSnapshot?.exact
+    let cgQuery = cgSnapshot?.frames ?? cgVisibleFrames()
     let cg = cgQuery ?? []
-    let cgExact = nativeCapable ? cgOnScreenWindows() : nil
+    let allCGIDs = nativeCapable ? cgAllApplicationWindowIDs() : nil
     let cgExactIDs = cgExact.map { Set($0.map(\.0)) }
     // _AXUIElementGetWindow is the exact mapping; when it refuses an unusual
     // element, a unique public PID + frame match still identifies the window

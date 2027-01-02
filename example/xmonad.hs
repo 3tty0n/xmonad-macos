@@ -21,7 +21,7 @@ main = xmonad
   $ additionalKeysP
       def
         { terminal = "open -a Ghostty"
-        , modMask = mod1Mask -- Cmd: mod4Mask. You can combine multiple keys with .|.
+        , modMask = mod4Mask -- Cmd: mod4Mask. You can combine multiple keys with .|.
         , workspaces = map show ([1..9] :: [Int]) ++ ["0"]
         , borderWidth = 2                -- 0 disables this
         , focusedBorderColor = "#ff0000" -- "#61afef"
