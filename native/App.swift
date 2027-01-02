@@ -94,8 +94,9 @@ func screenIsLocked() -> Bool {
 func inputMonitoringGranted() -> Bool {
   IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
 }
+private let windowManagerDefaults = UserDefaults(suiteName: "com.apple.WindowManager")
 func stageManagerEnabled() -> Bool {
-  UserDefaults(suiteName: "com.apple.WindowManager")?.bool(forKey: "GloballyEnabled") ?? false
+  windowManagerDefaults?.bool(forKey: "GloballyEnabled") ?? false
 }
 func displayID(for screen: NSScreen) -> Int? {
   if let number = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?

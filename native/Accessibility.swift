@@ -79,7 +79,10 @@ func windowEligibility(_ e: AXUIElement, batch: AXWindowBatch, subrole: String,
                        accessory: Bool = false) -> Bool? {
   guard let role = batch.role, let fullScreen = batch.fullScreen else { return nil }
   guard let position = axSettableRead(e, kAXPositionAttribute) else { return nil }
-  if isManagedPopupSubrole(subrole) {
+  if !reportsAsWindowRole(role) || fullScreen || !position {
+    return false
+  }
+  if isManagedPopupSubrole(subrole) || accessory {
     return windowRoleIsEligible(role: role, subrole: subrole, fullScreen: fullScreen,
                                positionSettable: position, sizeSettable: false,
                                accessory: accessory)
@@ -164,7 +167,10 @@ func windowEligibility(_ e: AXUIElement, subrole: String, accessory: Bool = fals
   else if error == .success, let value = raw as? Bool { fullScreen = value }
   else { return nil }
   guard let position = axSettableRead(e, kAXPositionAttribute) else { return nil }
-  if isManagedPopupSubrole(subrole) {
+  if !reportsAsWindowRole(role) || fullScreen || !position {
+    return false
+  }
+  if isManagedPopupSubrole(subrole) || accessory {
     return windowRoleIsEligible(role: role, subrole: subrole, fullScreen: fullScreen,
                                positionSettable: position, sizeSettable: false,
                                accessory: accessory)
@@ -200,25 +206,32 @@ private let tabGroupSkipRoles: Set<String> = [
   "AXTextArea", "AXWebArea", "AXScrollArea", "AXTable", "AXOutline",
   "AXList", "AXImage", "AXStaticText", "AXMenu", "AXMenuBar",
 ]
+private let tabGroupProbeAttrs: CFArray = [kAXRoleAttribute, kAXChildrenAttribute] as CFArray
 func axHasTabGroupChild(_ e: AXUIElement) -> Bool {
-  guard let top = axCopy(e, kAXChildrenAttribute) as? [AXUIElement] else {
+  var top: CFArray?
+  guard AXUIElementCopyMultipleAttributeValues(e, tabGroupProbeAttrs, [], &top) == .success,
+    let values = top as? [AnyObject], values.count == 2,
+    axBatchError(values[1]) == nil, let topChildren = values[1] as? [AnyObject] else {
     return false
   }
-  var queue: [(AXUIElement, Int)] = top.map { ($0, 1) }
+  var queue: [(AXUIElement, Int)] = topChildren.compactMap {
+    CFGetTypeID($0) == AXUIElementGetTypeID() ? unsafeBitCast($0, to: AXUIElement.self) : nil
+  }.map { ($0, 1) }
   var head = 0
   var visited = 0
   while head < queue.count && visited < 48 {
     let (node, depth) = queue[head]
     head += 1
     visited += 1
-    let role = axString(node, kAXRoleAttribute)
-    if role == "AXTabGroup" { return true }
-    if depth < 3 && !tabGroupSkipRoles.contains(role),
-      let kids = axCopy(node, kAXChildrenAttribute) as? [AXUIElement]
-    {
-      for k in kids where queue.count < 64 {
-        queue.append((k, depth + 1))
-      }
+    var raw: CFArray?
+    guard AXUIElementCopyMultipleAttributeValues(node, tabGroupProbeAttrs, [], &raw) == .success,
+      let read = raw as? [AnyObject], read.count == 2 else { continue }
+    if axBatchError(read[0]) == nil, read[0] as? String == "AXTabGroup" { return true }
+    guard depth < 3, !tabGroupSkipRoles.contains(read[0] as? String ?? ""),
+      axBatchError(read[1]) == nil, let kids = read[1] as? [AnyObject]
+    else { continue }
+    for k in kids where queue.count < 64 && CFGetTypeID(k) == AXUIElementGetTypeID() {
+      queue.append((unsafeBitCast(k, to: AXUIElement.self), depth + 1))
     }
   }
   return false
@@ -477,6 +490,31 @@ struct AXSelfTestReport: Codable {
 // All methods except the notification callback run on one serial AX queue.
 // AppKit, the event tap and the engine reader never wait synchronously on AX.
 final class AXStore {
+  private final class ImmediateGeometrySession {
+    private var apps: [pid_t: AXUIElement] = [:]
+    private var enhanced: [pid_t: Bool] = [:]
+    func write<T>(_ pid: pid_t, _ body: () -> T) -> T {
+      if apps[pid] == nil {
+        let app = AXUIElementCreateApplication(pid)
+        let isEnhanced = axBoolean(app, "AXEnhancedUserInterface") == true
+        apps[pid] = app
+        enhanced[pid] = isEnhanced
+        if isEnhanced {
+          AXUIElementSetAttributeValue(
+            app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+        }
+      }
+      return body()
+    }
+    func finish() {
+      for (pid, app) in apps where enhanced[pid] == true {
+        AXUIElementSetAttributeValue(
+          app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+      }
+      apps.removeAll()
+      enhanced.removeAll()
+    }
+  }
   let journal: RecoveryJournal
   let relay: NotificationRelay
   private var records: [UInt64: AXRecord] = [:]
@@ -849,10 +887,28 @@ final class AXStore {
         AXUIElementSetMessagingTimeout(e, timeout)
         return axReadWindowBatch(e)
       }
+      let windowFrames = windows.indices.map { i -> Rect? in
+        batches[i]?.frame ?? axFrame(windows[i])
+      }
       // Native tab groups expose every tab as an AXWindow at the container's
       // frame. Only the canonical container is managed; marking the others
       // keeps a multi-tab Ghostty window from looking like same-frame peers
       // and being dropped as ambiguous.
+      // Display sleep/wake makes macOS destroy every AXUIElement and hand
+      // out fresh ones for the same windows. A record whose element none
+      // of this scan's windows matches is a candidate to re-identify by
+      // AXIdentifier, or by title+frame, onto a replacement element below.
+      let stale = appRecords.filter { r in
+        !windows.contains { CFEqual($0, r.element) }
+      }
+      let staleWids = Set(stale.map(\.wid))
+      let framePeers = windows.indices.map { i -> Bool in
+        guard let frame = windowFrames[i] else { return true }
+        for j in windows.indices where j != i {
+          if let other = windowFrames[j], frame.near(other, tolerance: 4) { return true }
+        }
+        return stale.contains { cgMatchesAXFrame(frame, $0.frame, originSlop: 36) }
+      }
       for r in appRecords { r.tabSibling = false }
       var tabSiblingIdx = Set<Int>()
       var hasTabGroupByIndex: [Int: Bool] = [:]
@@ -860,13 +916,12 @@ final class AXStore {
         let candidates = windows.indices.map { i -> TabCandidate in
           let e = windows[i]
           let b = batches[i]
-          let frame = b?.frame ?? axFrame(e)
-          let hasTabGroup = axHasTabGroupChild(e)
+          let hasTabGroup = framePeers[i] ? axHasTabGroupChild(e) : false
           hasTabGroupByIndex[i] = hasTabGroup
           let isFocused = focusedWindow.map { CFEqual($0, e) } ?? false
           let isTracked = appRecords.contains { CFEqual($0.element, e) }
           return TabCandidate(
-            frame: frame, hasTabGroup: hasTabGroup,
+            frame: windowFrames[i], hasTabGroup: hasTabGroup,
             isFocused: isFocused, isMain: b?.main == true, isTracked: isTracked)
         }
         tabSiblingIdx = tabSiblingIndices(candidates)
@@ -876,20 +931,12 @@ final class AXStore {
           r.tabSibling = true
         }
       }
-      // Display sleep/wake makes macOS destroy every AXUIElement and hand
-      // out fresh ones for the same windows. A record whose element none
-      // of this scan's windows matches is a candidate to re-identify by
-      // AXIdentifier, or by title+frame, onto a replacement element below.
-      let stale = appRecords.filter { r in
-        !windows.contains { CFEqual($0, r.element) }
-      }
-      let staleWids = Set(stale.map(\.wid))
       var adopted: Set<UInt64> = []
       var reboundTabRecords: Set<UInt64> = []
       for (i, e) in windows.enumerated() {
         if tabSiblingIdx.contains(i) { continue }
         let batch = batches[i]
-        let observedFrame = batch?.frame ?? axFrame(e)
+        let observedFrame = windowFrames[i]
         let observedTitle = batch?.title ?? axString(e, kAXTitleAttribute)
         let exactOld = appRecords.first(where: { CFEqual($0.element, e) })
         let r: AXRecord
@@ -903,7 +950,8 @@ final class AXStore {
           r.title = observedTitle
         } else if let frame = observedFrame,
           let rebindWid = { () -> UInt64? in
-            let hasTabGroup = hasTabGroupByIndex[i] ?? axHasTabGroupChild(e)
+            let hasTabGroup = hasTabGroupByIndex[i]
+              ?? (framePeers[i] ? axHasTabGroupChild(e) : false)
             guard hasTabGroup else { return nil }
             let candidates = appRecords.compactMap { rec -> TabRebindCandidate? in
               guard !reboundTabRecords.contains(rec.wid), !adopted.contains(rec.wid) else {
@@ -1512,23 +1560,37 @@ final class AXStore {
       window: r.frame)
   }
   private func onAnyDisplay(_ rect: Rect) -> Bool { !parkedOffDisplay(rect, displays) }
-  private func show(_ r: AXRecord) {
-    guard r.token != nil else { return }  // Never restore a user's hiding.
-    guard let mini = axMinimizedRead(r.element) else { return }
+  private func withGeometry<T>(_ r: AXRecord, _ session: ImmediateGeometrySession?,
+                               _ body: () -> T) -> T {
+    if let session { return session.write(r.descriptor.pid, body) }
+    return withImmediateAXGeometry(r.descriptor.pid, body)
+  }
+  @discardableResult
+  private func show(_ r: AXRecord, batch: AXWindowBatch? = nil) -> Bool? {
+    guard r.token != nil else { return nil }  // Never restore a user's hiding.
+    guard let mini = batch?.minimized ?? axMinimizedRead(r.element) else { return nil }
+    r.lastMinimized = mini
     r.wantsHidden = false
     r.restoreRequestedAt = Date()
     // A window we had to minimize because parking was refused.
     if mini {
       let error = AXUIElementSetAttributeValue(
         r.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-      if error != .success { logMessage("Restore failed for window \(r.wid): \(error.rawValue)") }
+      if error == .success {
+        r.lastMinimized = false
+      } else {
+        logMessage("Restore failed for window \(r.wid): \(error.rawValue)")
+      }
     }
     // Placement puts it back on screen; ownership ends when a scan agrees.
+    return r.lastMinimized
   }
   private func hide(_ r: AXRecord, cgStuckAtOrigin: Bool = false,
-                    parkOnly: Bool = false) {
+                    parkOnly: Bool = false, batch: AXWindowBatch? = nil,
+                    geometry: ImmediateGeometrySession? = nil) {
     let minimizeOnly = parksByMinimizing(r.descriptor.bundle)
-    guard let axMini = axMinimizedRead(r.element) else { return }
+    guard let axMini = batch?.minimized ?? axMinimizedRead(r.element) else { return }
+    r.lastMinimized = axMini
     if axMini, !cgStuckAtOrigin {
       if r.token == nil { logMessage("Hide skipped for window \(r.wid): user-minimized") }
       return
@@ -1541,7 +1603,8 @@ final class AXStore {
     // parked window's corner sliver into the current native Space, and
     // Mission Control would show it there at a shrunken size.
     if !minimizeOnly {
-      guard let actual = axFrame(r.element) else { return }
+      guard let actual = batch?.frame ?? axFrame(r.element) else { return }
+      r.frame = actual
       if r.token != nil, !onAnyDisplay(actual), !cgStuckAtOrigin {
         r.wantsHidden = true
         // Park-only: being off every display is the whole hide. No Dock
@@ -1550,7 +1613,9 @@ final class AXStore {
         if parkOnly { return }
         let error = AXUIElementSetAttributeValue(
           r.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
-        if error != .success {
+        if error == .success {
+          r.lastMinimized = true
+        } else {
           logMessage("Window \(r.wid) is parked but refuses to be minimized")
         }
         return
@@ -1578,16 +1643,17 @@ final class AXStore {
       let spot = parkingSpot(for: r)
       var point = CGPoint(x: spot.x, y: spot.y)
       if let pv = AXValueCreate(.cgPoint, &point) {
-        withImmediateAXGeometry(r.descriptor.pid) { () -> Void in
+        withGeometry(r, geometry) { () -> Void in
           AXUIElementSetAttributeValue(r.element, kAXPositionAttribute as CFString, pv)
         }
       }
-      if let observed = axFrame(r.element) { r.frame = observed }
+      let observed = axFrame(r.element)
+      if let observed { r.frame = observed }
       // A successful park no longer ends the hide: the window is minimized
       // as well, so no Space preview or Mission Control renders it. In
       // park-only mode the off-screen position is the hide.
       if parkOnly {
-        if let observed = axFrame(r.element), onAnyDisplay(observed) {
+        if let observed = observed ?? axFrame(r.element), onAnyDisplay(observed) {
           logMessage("Window \(r.wid) refuses to be parked (park-only mode)")
         }
         return
@@ -1595,13 +1661,19 @@ final class AXStore {
     }
     let error = AXUIElementSetAttributeValue(
       r.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
-    if error != .success {
+    if error == .success {
+      r.lastMinimized = true
+    } else {
       logMessage("Window \(r.wid) refuses to be parked or minimized")
     }
   }
-  private func move(_ r: AXRecord, _ target: Rect) {
-    guard axMinimizedRead(r.element) == false, let actual = axFrame(r.element)
+  private func move(_ r: AXRecord, _ target: Rect, batch: AXWindowBatch? = nil,
+                    minimized: Bool? = nil, geometry: ImmediateGeometrySession? = nil) {
+    guard let mini = minimized ?? batch?.minimized ?? axMinimizedRead(r.element), mini == false
     else { return }
+    r.lastMinimized = false
+    guard let actual = batch?.frame ?? axFrame(r.element) else { return }
+    r.frame = actual
     // Already where the plan asks: nothing to write, and a later divergence
     // must not inherit a backoff computed for a frame it has since left.
     if actual.near(target) {
@@ -1620,13 +1692,18 @@ final class AXStore {
       return
     }
     // Size-position-size handles many cross-display AppKit constraint cases.
-    let (e1, e2, e3, observed) = withImmediateAXGeometry(r.descriptor.pid) {
+    let resizeFirst = actual.width != target.width || actual.height != target.height
+    let write = {
       () -> (AXError, AXError, AXError, Rect?) in
-      let e1 = AXUIElementSetAttributeValue(r.element, kAXSizeAttribute as CFString, sv)
+      let e1 = resizeFirst
+        ? AXUIElementSetAttributeValue(r.element, kAXSizeAttribute as CFString, sv)
+        : AXError.success
       let e2 = AXUIElementSetAttributeValue(r.element, kAXPositionAttribute as CFString, pv)
       let e3 = AXUIElementSetAttributeValue(r.element, kAXSizeAttribute as CFString, sv)
       return (e1, e2, e3, axFrame(r.element))
     }
+    let (e1, e2, e3, observed) = withGeometry(r, geometry, write)
+    if let observed = observed { r.frame = observed }
     // The log shares the backoff: the first write for a target/frame pair
     // reports the constraint, and an unchanged stuck window stays quiet until
     // the next due attempt rather than spamming once per scan.
@@ -1651,32 +1728,38 @@ final class AXStore {
     overlayOrder = p.overlay ?? []
     // Restore and place destinations before hiding sources. Only deliberate
     // policy focus requests may activate an app; ordinary scans never do.
-    let dragging = pointerDrag?.wid
-    for placement in p.frames {
-      guard placement.wid != dragging, actionable.contains(placement.wid),
-        let r = records[placement.wid] else { continue }
-      show(r)
-      move(r, placement.frame)
-    }
-    if tilingOnly, !p.hide.isEmpty {
-      // Tiling-only has no WM-owned hiding; an engine that asks for it is
-      // not speaking this mode's contract.
-      if Date().timeIntervalSince(lastTilingHideLog) > 30 {
-        lastTilingHideLog = Date()
-        logMessage("Tiling-only: ignored \(p.hide.count) hide request(s)")
+    do {
+      let geometry = ImmediateGeometrySession()
+      defer { geometry.finish() }
+      let dragging = pointerDrag?.wid
+      for placement in p.frames {
+        guard placement.wid != dragging, actionable.contains(placement.wid),
+          let r = records[placement.wid] else { continue }
+        let batch = axReadWindowBatch(r.element)
+        let minimized = show(r, batch: batch)
+        move(r, placement.frame, batch: batch, minimized: minimized, geometry: geometry)
       }
-    } else {
-      for id in p.hide {
-        guard id != dragging else {
-          logMessage("Hide skipped for window \(id): drag")
-          continue
+      if tilingOnly, !p.hide.isEmpty {
+        // Tiling-only has no WM-owned hiding; an engine that asks for it is
+        // not speaking this mode's contract.
+        if Date().timeIntervalSince(lastTilingHideLog) > 30 {
+          lastTilingHideLog = Date()
+          logMessage("Tiling-only: ignored \(p.hide.count) hide request(s)")
         }
-        guard actionable.contains(id) else { continue }
-        guard let r = records[id] else {
-          logMessage("Hide skipped for window \(id): no record")
-          continue
+      } else {
+        for id in p.hide {
+          guard id != dragging else {
+            logMessage("Hide skipped for window \(id): drag")
+            continue
+          }
+          guard actionable.contains(id) else { continue }
+          guard let r = records[id] else {
+            logMessage("Hide skipped for window \(id): no record")
+            continue
+          }
+          hide(
+            r, parkOnly: parkOnly, batch: axReadWindowBatch(r.element), geometry: geometry)
         }
-        hide(r, parkOnly: parkOnly)
       }
     }
     pendingAck = nil
