@@ -1286,6 +1286,14 @@ import Foundation
     } else {
       check(false, "configure message decoded as something else")
     }
+    let unknownJSON = "{\"type\":\"futureMessage\",\"futureField\":true}"
+    let unknownMessage = try! JSONDecoder().decode(
+      EngineMessage.self, from: Data(unknownJSON.utf8))
+    if case .unknown(let type) = unknownMessage {
+      check(type == "futureMessage", "unknown engine messages remain skippable")
+    } else {
+      check(false, "unknown engine message decoded as something else")
+    }
   }
   static func visibilityChecks() {
     check(cgOnScreenEvidence(querySucceeded: false, visible: 0, peers: 1,

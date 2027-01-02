@@ -1022,6 +1022,7 @@ enum EngineMessage: Decodable {
   case prompt(PromptRequest)
   case pong
   case movePointer(Rect, Rect)
+  case unknown(String)
   private enum CodingKeys: String, CodingKey {
     case type, `protocol`, keys, mouseMask, mouse, name, wid, space
     case borderWidth, borderColor, normalBorderColor, focusFollowsMouse, nativeSpaces
@@ -1030,7 +1031,8 @@ enum EngineMessage: Decodable {
   }
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
-    switch try c.decode(String.self, forKey: .type) {
+    let type = try c.decode(String.self, forKey: .type)
+    switch type {
     case "configure":
       let mouse = try EngineMessage.decodeMouse(c)
       let look = Appearance(
@@ -1060,7 +1062,7 @@ enum EngineMessage: Decodable {
         try c.decode(Rect.self, forKey: .bounds),
         try c.decode(Rect.self, forKey: .focus))
     case "pong": self = .pong
-    default: throw WireError.invalid("Unknown engine message")
+    default: self = .unknown(type)
     }
   }
   private static func decodeMouse(_ c: KeyedDecodingContainer<CodingKeys>) throws -> [MouseBind] {

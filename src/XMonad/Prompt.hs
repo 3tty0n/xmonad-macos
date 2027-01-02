@@ -214,6 +214,7 @@ mkComplFunFromList' c l s =
 -- for source compatibility; this port's 'XPrompt' has no completionToCommand,
 -- so completions are used as they are.
 getNextOfLastWord :: XPrompt t => t -> String -> [String] -> String
+getNextOfLastWord _ c [] = c
 getNextOfLastWord _ c l = skipLastWord c ++ (l !! ni)
   where ni = case getLastWord c `elemIndex` l of
                Just i -> if i >= length l - 1 then 0 else i + 1
@@ -221,6 +222,7 @@ getNextOfLastWord _ c l = skipLastWord c ++ (l !! ni)
 
 -- | Cycle through the whole list against the whole command line.
 getNextCompletion :: String -> [String] -> String
+getNextCompletion c [] = c
 getNextCompletion c l = l !! idx
   where idx = case c `elemIndex` l of
                 Just i -> if i >= length l - 1 then 0 else i + 1

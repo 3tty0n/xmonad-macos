@@ -88,8 +88,8 @@ import System.IO (hClose, openTempFile)
 import XMonad.MacOS.CLI (Paths(..), recompileInstalled)
 import XMonad.Prompt
   ( XPrompt(..), mkXPrompt, mkXPromptWithReturn
-  , mkComplFunFromList, mkComplFunFromList', getNextOfLastWord, getLastWord
-  , skipLastWord, uniqSort, XPHistory(..), attachPendingPrompt )
+  , mkComplFunFromList, mkComplFunFromList', getNextOfLastWord, getNextCompletion
+  , getLastWord, skipLastWord, uniqSort, XPHistory(..), attachPendingPrompt )
 import XMonad.Prompt.Input (inputPrompt, (?+))
 
 check :: String -> Bool -> IO ()
@@ -1241,6 +1241,9 @@ testPrompt = do
     (getNextOfLastWord (TestPrompt "") "gi" ["git","github"] == "git")
   check "getNextOfLastWord keeps the prefix"
     (getNextOfLastWord (TestPrompt "") "foo git" ["git","github"] == "foo github")
+  check "getNextOfLastWord keeps the command when there are no completions"
+    (getNextOfLastWord (TestPrompt "") "git" [] == "git"
+      && getNextCompletion "git" [] == "git")
   check "getLastWord"
     (getLastWord "foo bar" == "bar" && getLastWord "solo" == "solo"
       && getLastWord "" == "" && getLastWord "foo " == "")

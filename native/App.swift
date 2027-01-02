@@ -1069,6 +1069,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         warpPointer(into: bounds, unlessInside: focus)
       }
     case .pong: break
+    case .unknown(let type):
+      logMessage("Ignoring unknown engine message: \(type)")
     }
   }
   private func handlePrompt(_ request: PromptRequest) {

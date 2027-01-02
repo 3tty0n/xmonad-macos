@@ -928,7 +928,12 @@ placeScreen native allowed sc = do
       tiled = ws {W.stack = W.stack ws >>= W.filter (\w -> M.notMember w floats
                                                         && S.notMember w pending
                                                         && allowed w)}
-  (tiledRects,newLayout) <- runLayout tiled area
+  (tiledRects,newLayout) <- catchX (runLayout tiled area) (do
+    trace $ "Layout " ++ show (W.layout tiled)
+         ++ " failed to place windows; using its pure geometry for this plan"
+    pure (case W.layout tiled of
+            Layout l -> maybe [] (pureLayout l area) (W.stack tiled)
+          , Nothing))
   whenJust newLayout $ \l -> modify $ \s -> s {windowset = W.mapWorkspace
     (\cw -> if W.tag cw == W.tag ws then cw {W.layout=l} else cw) (windowset s)}
   let floatRects = [(w,fromRationalRect area rr)

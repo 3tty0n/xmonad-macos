@@ -83,7 +83,9 @@ The backend is installed separately; a missing one pauses the helper.
 `pong`/`command`/`movePointer`/`prompt` engine→helper. Commands: `close`,
 `reload`, `recompile`, `pause`, `quit`, `grab`, `createSpace`, `destroySpace`
 (the last two go to the backend). JSON is never executed as a shell command.
-`grab` captures one stroke, expires after 5 s.
+`grab` captures one stroke, expires after 5 s. Unknown engine→helper message
+types are logged and ignored so a newer engine can coexist with an older helper;
+malformed known messages still pause the helper.
 
 ## Prompt
 
